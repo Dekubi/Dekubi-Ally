@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -83,4 +82,3 @@ concept IsChar = std::same_as<T, char>;
 [[nodiscard]] std::string PathToUTF8String(const std::filesystem::path& path);
 
 } // namespace Common::FS
-

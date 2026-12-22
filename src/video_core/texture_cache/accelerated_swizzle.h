@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -44,4 +43,3 @@ struct BlockLinearSwizzle3DParams {
     const SwizzleParameters& swizzle, const ImageInfo& info);
 
 } // namespace VideoCommon::Accelerated
-

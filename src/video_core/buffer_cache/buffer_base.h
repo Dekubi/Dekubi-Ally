@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -133,11 +132,6 @@ public:
         write_tick = write_tick_;
     }
 
-    u64 last_synced_epoch = 0;
-    DAddr last_synced_addr = 0;
-    u32 last_synced_size = 0;
-    bool is_synchronized = false;
-
 private:
     VAddr cpu_addr = 0;
     BufferFlagBits flags{};
@@ -148,4 +142,3 @@ private:
 };
 
 } // namespace VideoCommon
-

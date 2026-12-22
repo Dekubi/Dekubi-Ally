@@ -6,9 +6,13 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <QPixmap>
+#include <QList>
 #include <QString>
 #include <QStringList>
 
+class QAction;
+class QDialog;
 class QIcon;
 class QMainWindow;
 class QPushButton;
@@ -59,6 +63,22 @@ struct GraphicsHooks {
 /// A settings page as the settings dialog shows it: inside a scroll area in Dekubi builds, so
 /// the window keeps a normal size with the larger type; the page itself otherwise.
 [[nodiscard]] QWidget* SettingsPage(QWidget* page);
+/// PS5-style settings (2.0.7): a category with several pages gets a sub-section list
+/// (LichiiSubList) next to the selected page; built once per key, owned by `owner`.
+[[nodiscard]] QWidget* SettingsCategory(QWidget* owner, const QString& key,
+                                        const QList<QWidget*>& pages);
+/// PS5-style rows and green focus glow for the Settings dialog.
+[[nodiscard]] QString SettingsStyle(const QWidget* reference);
+/// PS5-style screen (2.0.7): the dialog loses its own frame and covers the inside of its parent's
+/// main window, following it when that window moves, resizes, maximises or goes full screen.
+void ShowInsideMainWindow(QDialog* dialog);
+/// PS5 screens are part of the main window (a child widget) instead of a frameless window over
+/// it: always on Linux (Wayland can't place windows), on Windows only with DEKUBI_EMBED_SCREENS=1.
+[[nodiscard]] bool EmbedScreens();
+/// PS5-style menu screen (2.0.7) inside the main window, built from existing QActions: rows for
+/// the actions, sub-menus open their own screen; B goes back, then closes. A chosen action runs
+/// after the screen closes (it may open a dialog of its own).
+void ShowMenuScreen(QWidget* parent, const QString& title, const QList<QAction*>& actions);
 
 /// Loading screen bar in the Graphite colours.
 [[nodiscard]] const char* LoadingBarStyle();
@@ -87,6 +107,9 @@ bool RestoreSettingsFiles(const QString& backup);
 [[nodiscard]] QStringList OcarinaGameOverrides();
 /// Puts all of them back on the global settings (use_global=true in that file).
 bool ClearOcarinaGameOverrides();
+
+/// Procedural console-grade cover art generator for games without an embedded icon.
+[[nodiscard]] QPixmap GenerateStyledCover(const QString& title, unsigned long long program_id, int width, int height, int radius = 16);
 
 } // namespace LichiiUi
 

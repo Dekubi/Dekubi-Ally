@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -181,4 +180,3 @@ Kernel::KEvent* nvhost_nvdec_common::QueryEvent(u32 event_id) {
 }
 
 } // namespace Service::Nvidia::Devices
-

@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
@@ -254,7 +254,7 @@ RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches) 
         if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size))) {
             continue;
         }
-        if (size < 12 || std::memcmp(data.data(), "dekubicach", 8) != 0 ||
+        if (size < 12 || std::memcmp(data.data(), "yuzucach", 8) != 0 ||
             !IsReadableRuntimeCacheVersion(Get<u32>(data, 8))) {
             continue;
         }
@@ -367,4 +367,3 @@ RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches) 
 }
 
 } // namespace VideoCommon::ShaderWarm
-

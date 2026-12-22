@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
@@ -826,4 +825,3 @@ u32 System::DropVoices(CommandBuffer& command_buffer, u32 estimated_process_time
 }
 
 } // namespace AudioCore::Renderer
-

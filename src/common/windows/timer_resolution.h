@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -52,4 +51,3 @@ bool WaitHighResolution(void* timer, void* wake_event, std::chrono::nanoseconds 
 void CloseWaitHandle(void* handle);
 
 } // namespace Common::Windows
-

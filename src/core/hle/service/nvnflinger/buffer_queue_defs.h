@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-FileCopyrightText: Copyright 2014 The Android Open Source Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Parts of this implementation were based on:
@@ -22,4 +21,3 @@ constexpr s32 NUM_BUFFER_SLOTS = 64;
 using SlotsType = std::array<BufferSlot, NUM_BUFFER_SLOTS>;
 
 } // namespace Service::android::BufferQueueDefs
-

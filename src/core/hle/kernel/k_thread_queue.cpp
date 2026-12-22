@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/nx2_timeline.h"
@@ -92,4 +91,3 @@ void KThreadQueueWithoutEndWait::EndWait(KernelCore& kernel, KThread* waiting_th
 }
 
 } // namespace Kernel
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/svc.h"
@@ -25,4 +24,3 @@ Result ReadWriteRegister64From32(Core::System& system, uint32_t* out_value, uint
 }
 
 } // namespace Kernel::Svc
-

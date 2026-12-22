@@ -27,6 +27,10 @@ struct Api {
     PfnFfxDispatch dispatch{};
 };
 
+/// Returns true if a custom FSR4VK INT8 DLL (amd_fidelityfx_upscaler_vk.dll) is placed in
+/// user/fidelityfx/ (works on NVIDIA, AMD RDNA 2/3/4, and Intel Vulkan GPUs).
+[[nodiscard]] bool HasCustomFsr4Vk();
+
 /// Loads the runtime after checking every file, or null when a file is missing, doesn't match
 /// or the loader lacks its exports (the log says which), and always outside Windows. Files that
 /// passed are not checked again this session; the runtime stays loaded while a returned pointer

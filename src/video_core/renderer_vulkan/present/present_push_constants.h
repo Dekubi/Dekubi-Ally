@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -32,4 +31,3 @@ struct PresentPushConstants {
 static_assert(sizeof(PresentPushConstants) <= 128, "Push constants are too large");
 
 } // namespace Vulkan
-

@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
@@ -166,7 +166,7 @@ void Jit::ClearCache() {
 }
 
 bool Jit::PrecompileBlock(std::uint64_t) {
-    return false; // Dekubi's warm-up is x64 only
+    return false; // Fritchii's warm-up is x64 only
 }
 
 void Jit::InvalidateCacheRange(u64 start_address, std::size_t length) {
@@ -270,4 +270,3 @@ std::string Jit::Disassemble() const {
 }
 
 }  // namespace Dynarmic::A64
-

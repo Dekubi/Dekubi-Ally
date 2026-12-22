@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
@@ -238,4 +237,3 @@ void TurboMode::Run(std::stop_token stop_token) {
 }
 
 } // namespace Vulkan
-

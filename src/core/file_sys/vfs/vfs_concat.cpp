@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -190,4 +189,3 @@ bool ConcatenatedVfsFile::Rename(std::string_view new_name) {
 }
 
 } // namespace FileSys
-

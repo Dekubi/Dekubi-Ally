@@ -3,16 +3,96 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <thread>
 #include <utility>
+#include <vector>
 
+#include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/renderer_vulkan/present/frame_gen_pacer.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <xell/xell.h>
+#endif
 
 namespace Vulkan {
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+#ifdef _WIN32
+struct XellRuntime {
+    HMODULE module{};
+    decltype(&::xellGetVersion) get_version{};
+    decltype(&::xellSetSleepMode) set_sleep_mode{};
+    decltype(&::xellSleep) sleep_fn{};
+    decltype(&::xellAddMarkerData) add_marker{};
+    decltype(&::xellDestroyContext) destroy_context{};
+    bool loaded{};
+
+    static const XellRuntime& Get() {
+        static const XellRuntime api = [] {
+            XellRuntime out{};
+            std::vector<std::filesystem::path> candidates;
+            const auto user_xess = Common::FS::GetEdenPath(Common::FS::EdenPath::XessDir);
+            candidates.push_back(user_xess / L"libxell.dll");
+            wchar_t exe_buf[MAX_PATH]{};
+            if (GetModuleFileNameW(nullptr, exe_buf, MAX_PATH) > 0) {
+                const auto exe_dir = std::filesystem::path(exe_buf).parent_path();
+                candidates.push_back(exe_dir / L"user" / L"xess" / L"libxell.dll");
+                candidates.push_back(exe_dir / L"xess" / L"libxell.dll");
+                candidates.push_back(exe_dir / L"libxell.dll");
+            }
+            for (const auto& path : candidates) {
+                std::error_code ec;
+                if (!std::filesystem::exists(path, ec)) {
+                    continue;
+                }
+                HMODULE mod = LoadLibraryW(path.c_str());
+                if (!mod) {
+                    continue;
+                }
+                out.module = mod;
+                out.get_version = reinterpret_cast<decltype(out.get_version)>(
+                    GetProcAddress(mod, "xellGetVersion"));
+                out.set_sleep_mode = reinterpret_cast<decltype(out.set_sleep_mode)>(
+                    GetProcAddress(mod, "xellSetSleepMode"));
+                out.sleep_fn =
+                    reinterpret_cast<decltype(out.sleep_fn)>(GetProcAddress(mod, "xellSleep"));
+                out.add_marker = reinterpret_cast<decltype(out.add_marker)>(
+                    GetProcAddress(mod, "xellAddMarkerData"));
+                out.destroy_context = reinterpret_cast<decltype(out.destroy_context)>(
+                    GetProcAddress(mod, "xellDestroyContext"));
+                if (out.get_version && out.sleep_fn && out.set_sleep_mode) {
+                    out.loaded = true;
+                    xell_version_t ver{};
+                    if (out.get_version(&ver) == XELL_RESULT_SUCCESS) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Intel XeLL {}.{}.{} low-latency runtime loaded from {}",
+                                 ver.major, ver.minor, ver.patch,
+                                 Common::FS::PathToUTF8String(path));
+                    } else {
+                        LOG_INFO(Render_Vulkan, "Intel XeLL low-latency runtime loaded from {}",
+                                 Common::FS::PathToUTF8String(path));
+                    }
+                    break;
+                }
+                FreeLibrary(mod);
+                out = {};
+            }
+            return out;
+        }();
+        return api;
+    }
+};
+#endif
 
 constexpr f32 INTERVAL_SMOOTHING = 0.25f;
 constexpr f32 MINIMUM_BASE_RATE = 10.0f;
@@ -46,6 +126,64 @@ constexpr auto PROBE_STEP_DELAY = std::chrono::milliseconds(250);
 
 } // Anonymous namespace
 
+FrameGenPacer::FrameGenPacer() {
+#ifdef _WIN32
+    (void)XellRuntime::Get();
+#endif
+}
+
+FrameGenPacer::~FrameGenPacer() = default;
+
+bool FrameGenPacer::IsXellLoaded() {
+#ifdef _WIN32
+    return XellRuntime::Get().loaded;
+#else
+    return false;
+#endif
+}
+
+void FrameGenPacer::LowLatencyPace(Clock::time_point now, f32 target_rate) {
+    // XeLL-style low-latency pacing: when frame generation targets a specific display refresh
+    // rate, sleep excess lead time just before submission so the present queue stays shallow
+    // (minimizing input-to-photon latency without starving frame generation).
+    if (target_rate <= 0.0f || !last_frame) {
+        return;
+    }
+    const size_t mult = std::max<size_t>(1, issued_generations + 1);
+    const f32 desired_base_ms = (1000.0f * static_cast<f32>(mult)) / target_rate;
+    const f32 elapsed_ms = std::chrono::duration<f32, std::milli>(now - *last_frame).count();
+    // Reserve submit time + 0.5 ms safety margin so we never miss the vblank window.
+    const f32 lead_ms = desired_base_ms - elapsed_ms - smoothed_submit_ms - 0.5f;
+    if (lead_ms <= 0.25f) {
+        return;
+    }
+    // Cap sleep at 12 ms so hitches or rate changes never stall the present thread.
+    const f32 clamped_ms = std::min(lead_ms, 12.0f);
+    const auto wake_at =
+        now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<f32, std::milli>(clamped_ms));
+    if (clamped_ms > 2.0f) {
+        std::this_thread::sleep_until(wake_at - std::chrono::milliseconds(1));
+    }
+    while (Clock::now() < wake_at) {
+        std::this_thread::yield();
+    }
+}
+
+void FrameGenPacer::MarkSubmitEnd() {
+    if (!last_plan_start) {
+        return;
+    }
+    const f32 submit_ms =
+        std::chrono::duration<f32, std::milli>(Clock::now() - *last_plan_start).count();
+    if (submit_ms > 0.0f && submit_ms < 50.0f) {
+        smoothed_submit_ms = smoothed_submit_ms > 0.0f
+                                 ? smoothed_submit_ms + (submit_ms - smoothed_submit_ms) * 0.2f
+                                 : submit_ms;
+    }
+    last_plan_start.reset();
+    ++xell_frame_id;
+}
+
 FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
     const size_t ceiling = std::min(capacity, Settings::FrameGenMaxGenerations());
     if (ceiling == 0) {
@@ -53,7 +191,11 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
         return {};
     }
 
+    const f32 target_rate_pre = static_cast<f32>(Settings::values.frame_gen_target_rate.GetValue());
+    LowLatencyPace(Clock::now(), target_rate_pre);
+
     const Clock::time_point now = Clock::now();
+    last_plan_start = now;
     const size_t previous_generations = std::exchange(issued_generations, 0);
     if (!last_frame) {
         last_frame = now;
@@ -223,11 +365,13 @@ void FrameGenPacer::Stabilize(Clock::time_point now) {
 
 void FrameGenPacer::Reset() {
     last_frame.reset();
+    last_plan_start.reset();
     stable_until.reset();
     probe_until.reset();
     next_probe.reset();
     deficit_since.reset();
     smoothed_interval = 0.0f;
+    smoothed_submit_ms = 0.0f;
     output_credit = 0.0f;
     probe_base_rate = 0.0f;
     unloaded_base_rate = 0.0f;

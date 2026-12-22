@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -28,11 +27,11 @@ using IdentificationColor = std::array<u8, 4>;
 using ExplainText = std::array<char, 0x81>;
 
 enum class ControllerAppletVersion : u32_le {
-    Version3 = 0x3, // 1.1.0 - 2.3.0
+    Version3 = 0x3, // 1.0.0 - 2.3.0
     Version4 = 0x4, // 3.0.0 - 5.1.0
     Version5 = 0x5, // 6.0.0 - 7.0.1
     Version7 = 0x7, // 8.0.0 - 10.2.0
-    Version8 = 0x8, // 11.1.0+
+    Version8 = 0x8, // 11.0.0+
     Version9 = 0x9,
 };
 
@@ -158,4 +157,3 @@ private:
 };
 
 } // namespace Service::AM::Frontend
-

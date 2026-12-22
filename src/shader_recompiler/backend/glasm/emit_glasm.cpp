@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -501,4 +500,3 @@ std::string EmitGLASM(const Profile& profile, const RuntimeInfo& runtime_info, I
 }
 
 } // namespace Shader::Backend::GLASM
-

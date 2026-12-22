@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/adsp/apps/opus/opus_decoder.h"
@@ -100,4 +99,3 @@ Result OpusDecoderManager::GetWorkBufferSizeForMultiStreamExEx(
 }
 
 } // namespace AudioCore::OpusDecoder
-

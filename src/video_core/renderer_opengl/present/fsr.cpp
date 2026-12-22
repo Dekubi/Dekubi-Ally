@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/settings.h"
@@ -96,4 +95,3 @@ bool FSR::NeedsRecreation(const Common::Rectangle<u32>& screen) {
 }
 
 } // namespace OpenGL
-

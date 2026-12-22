@@ -49,6 +49,17 @@ public:
     void Start(const QString& name, u64 title_id = 0);
     bool IsRunning() const;
 
+    /// Silent background lookup (no dialogs / prompts) for auto-populating missing game icons.
+    /// Returns 256x256 PNG bytes on success, or empty vector if not found / cancelled.
+    static std::vector<u8> FetchSilent(const QString& name, u64 title_id,
+                                       const std::atomic_bool& cancel);
+
+    /// Silent background lookup for high-res widescreen hero backdrop art (SteamGridDB Heroes if
+    /// API key is set, otherwise free Steam library_hero.jpg). Returns raw JPEG/PNG bytes (>=720px
+    /// wide) on success, or empty vector if not found.
+    static std::vector<u8> FetchBackdropSilent(const QString& name, u64 title_id,
+                                               const std::atomic_bool& cancel);
+
 signals:
     void RunningChanged(bool running);
     // A 256x256 PNG, and the canonical title when the name was an alias (else empty).

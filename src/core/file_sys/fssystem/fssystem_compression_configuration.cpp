@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/lz4_compression.h"
@@ -34,4 +33,3 @@ const NcaCompressionConfiguration& GetNcaCompressionConfiguration() {
 }
 
 } // namespace FileSys
-

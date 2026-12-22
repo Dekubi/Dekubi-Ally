@@ -98,8 +98,8 @@ class AdapterTest(unittest.TestCase):
                  ["result"]["tools"]]
         self.assertEqual(names, ["status", "screenshot", "log_tail", "log_filter", "capture_frame",
                                  "capture_image", "reject_shaders", "sample", "timeline",
-                                 "switch", "read_memory", "search_memory", "read_gpu_memory",
-                                 "input", "input_sequence", "input_record", "input_replay"])
+                                 "switch", "read_memory", "search_memory", "write_memory", "scan_memory",
+                                 "read_gpu_memory", "input", "input_sequence", "input_record", "input_replay"])
         self.assertEqual(self.adapter.handle({"id": 3, "method": "bogus"})["error"]["code"], -32601)
 
     def test_status_is_forwarded(self):

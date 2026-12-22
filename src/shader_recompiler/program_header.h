@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -221,4 +220,3 @@ struct ProgramHeader {
 static_assert(sizeof(ProgramHeader) == 0x50, "Incorrect structure size");
 
 } // namespace Shader
-

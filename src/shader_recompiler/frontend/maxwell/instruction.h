@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -59,4 +58,3 @@ private:
 static_assert(std::is_trivially_copyable_v<Instruction>);
 
 } // namespace Shader::Maxwell
-

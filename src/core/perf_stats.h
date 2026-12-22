@@ -21,6 +21,10 @@ struct PerfStatsResults {
     double frametime;
     /// Ratio of walltime / emulated time elapsed
     double emulation_speed;
+    /// Live rolling 1% low FPS (99th percentile frame time over recent window)
+    double one_percent_low_fps = 0.0;
+    /// Live rolling 0.1% low FPS (99.9th percentile frame time over recent window)
+    double zero_point_one_percent_low_fps = 0.0;
 };
 
 /**
@@ -82,6 +86,24 @@ private:
     Clock::duration previous_frame_length = Clock::duration::zero();
     /// Previously computed fps
     double previous_fps = 0;
+
+    /// Whole-run frame times for the "Run summary:" line at game stop (1% and 0.1% lows): 0.25 ms
+    /// buckets like the test scripts' histograms, the last one holds every frame of 1 s or more.
+    /// Unlike perf_history it never fills up.
+    static constexpr std::size_t RunBucketUs = 250;
+    static constexpr std::size_t RunBuckets = 4000;
+    std::array<u32, RunBuckets> run_buckets{};
+    u64 run_frames = 0;
+    Clock::duration run_time = Clock::duration::zero();
+    Clock::duration run_longest = Clock::duration::zero();
+    u64 run_over_100ms = 0;
+    void LogRunSummary() const;
+
+    /// Compact rolling window for live 1% / 0.1% low FPS in the Performance Overlay.
+    static constexpr std::size_t RecentWindowSize = 1024;
+    std::array<u32, RecentWindowSize> recent_frame_us{};
+    std::size_t recent_write = 0;
+    std::size_t recent_count = 0;
 };
 
 class SpeedLimiter {

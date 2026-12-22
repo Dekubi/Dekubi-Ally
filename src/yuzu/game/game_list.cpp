@@ -81,11 +81,92 @@ GameList::GameList(FileSys::VirtualFilesystem vfs_, FileSys::ManualContentProvid
                 if (system.IsPoweredOn()) {
                     return;
                 }
-                if (!this->isActiveWindow()) {
+                if (!QApplication::activeWindow()) {
                     return;
                 }
+
+                // 1. Popup menus (Help menu, Main menu, Context menu)
+                if (auto* popup = QApplication::activePopupWidget()) {
+                    QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
+                    QCoreApplication::postEvent(popup, event);
+                    return;
+                }
+
+                // 2. Modal dialogs (Settings, Saves Window, Message boxes)
+                if (auto* modal = QApplication::activeModalWidget()) {
+                    QWidget* target = QApplication::focusWidget();
+                    if (!target || !modal->isAncestorOf(target)) {
+                        target = modal;
+                    }
+                    if (key == Qt::Key_Enter || key == Qt::Key_Return || key == Qt::Key_Space) {
+                        if (auto* btn = qobject_cast<QAbstractButton*>(target)) {
+                            btn->click();
+                            return;
+                        }
+                    }
+                    QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
+                    QCoreApplication::postEvent(target, event);
+                    return;
+                }
+
+                // 3. GameList not visible (Home screen is showing)
+                if (!this->isVisible()) {
+                    QWidget* receiver = QApplication::focusWidget();
+                    if (!receiver && main_window) {
+                        receiver = main_window;
+                    }
+                    if (receiver) {
+                        QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
+                        QCoreApplication::postEvent(receiver, event);
+                    }
+                    return;
+                }
+
+                // 4. GameList is visible (Library screen)
+                QWidget* focused = QApplication::focusWidget();
+                if (focused && !this->isAncestorOf(focused) && focused != this) {
+                    // Focus is currently in the sidebar rail
+                    QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
+                    QCoreApplication::postEvent(focused, event);
+                    return;
+                }
+
+                if (key == Qt::Key_Left || key == Qt::Key_Escape) {
+                    if (main_window) {
+                        QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
+                        QCoreApplication::postEvent(main_window, event);
+                        return;
+                    }
+                }
+
+                if (m_currentView && m_currentView->model()) {
+                    if (!m_currentView->hasFocus()) {
+                        m_currentView->setFocus(Qt::TabFocusReason);
+                    }
+                    if (!m_currentView->currentIndex().isValid()) {
+                        const auto first_idx = m_currentView->model()->index(0, 0);
+                        if (first_idx.isValid()) {
+                            m_currentView->setCurrentIndex(first_idx);
+                        }
+                    }
+                    if (key == Qt::Key_Enter || key == Qt::Key_Return) {
+                        const auto curr = m_currentView->currentIndex();
+                        if (curr.isValid()) {
+                            ValidateEntry(curr);
+                            return;
+                        }
+                    }
+                    if (key == Qt::Key_Menu) {
+                        const auto curr = m_currentView->currentIndex();
+                        if (curr.isValid()) {
+                            const auto rect = m_currentView->visualRect(curr);
+                            PopupContextMenu(rect.center());
+                            return;
+                        }
+                    }
+                }
                 QKeyEvent* event = new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier);
-                QCoreApplication::postEvent(m_currentView, event);
+                QCoreApplication::postEvent(m_currentView ? m_currentView : static_cast<QWidget*>(this), event);
             });
 
     connect(item_model, &GameListModel::PopulatingCompleted, this,
@@ -235,6 +316,7 @@ void GameList::ResetViewMode() {
     view->grabGesture(Qt::SwipeGesture);
     view->grabGesture(Qt::PanGesture);
 
+    QScroller::grabGesture(view, QScroller::TouchGesture);
     QScroller::grabGesture(view, QScroller::LeftMouseButtonGesture);
 
     auto scroller = QScroller::scroller(view);
@@ -243,6 +325,7 @@ void GameList::ResetViewMode() {
                           QScrollerProperties::OvershootAlwaysOff);
     props.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,
                           QScrollerProperties::OvershootAlwaysOff);
+    props.setScrollMetric(QScrollerProperties::DragStartDistance, 0.004);
     scroller->setScrollerProperties(props);
 
     if (m_isTreeMode != newTreeMode) {

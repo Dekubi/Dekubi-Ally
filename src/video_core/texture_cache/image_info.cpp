@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -39,8 +38,6 @@ ImageInfo::ImageInfo(const TICEntry& config) noexcept {
                                         config.a_type, config.srgb_conversion);
     num_samples = NumSamples(config.msaa_mode);
     resources.levels = config.max_mip_level + 1;
-        // [Dekubi 4GB VRAM Clamp]
-        if (size.width > 2048 || size.height > 2048) { resources.levels = std::max(1, resources.levels - 1); }
     if (config.IsPitchLinear()) {
         pitch = config.Pitch();
     } else if (config.IsBlockLinear()) {
@@ -150,8 +147,6 @@ ImageInfo::ImageInfo(const TICEntry& config) noexcept {
         layer_stride = CalculateLayerStride(*this);
         maybe_unaligned_layer_stride = CalculateLayerSize(*this);
         rescaleable &= (block.depth == 0) && resources.levels == 1;
-        // [Dekubi 4GB VRAM Clamp]
-        if (size.width > 2048 || size.height > 2048) { resources.levels = std::max(1, resources.levels - 1); }
         rescaleable &= size.height > RescaleHeightThreshold ||
                            GetFormatType(format) != SurfaceType::ColorTexture;
         downscaleable = size.height > DownscaleHeightThreshold;
@@ -209,8 +204,6 @@ ImageInfo::ImageInfo(const Maxwell3D::Regs::Zeta& zt, const Maxwell3D::Regs::Zet
     size.height = zt_size.height;
     rescaleable = false;
     resources.levels = 1;
-        // [Dekubi 4GB VRAM Clamp]
-        if (size.width > 2048 || size.height > 2048) { resources.levels = std::max(1, resources.levels - 1); }
     layer_stride = zt.array_pitch * 4;
     maybe_unaligned_layer_stride = layer_stride;
     num_samples = NumSamples(msaa_mode);
@@ -314,8 +307,6 @@ ImageInfo::ImageInfo(const Tegra::DMA::ImageOperand& config) noexcept {
     };
     tile_width_spacing = 0;
     resources.levels = 1;
-        // [Dekubi 4GB VRAM Clamp]
-        if (size.width > 2048 || size.height > 2048) { resources.levels = std::max(1, resources.levels - 1); }
     resources.layers = 1;
     layer_stride = CalculateLayerStride(*this);
     maybe_unaligned_layer_stride = CalculateLayerSize(*this);
@@ -324,5 +315,3 @@ ImageInfo::ImageInfo(const Tegra::DMA::ImageOperand& config) noexcept {
 }
 
 } // namespace VideoCommon
-
-

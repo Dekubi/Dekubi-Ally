@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/cmif_serialization.h"
@@ -40,8 +39,8 @@ IDynamicRightsInterface::IDynamicRightsInterface(Core::System& system_)
         {26, D<&IDynamicRightsInterface::HasAccountRestrictedRightsInRunningApplications>, "HasAccountRestrictedRightsInRunningApplications"},
         {27, nullptr, "Unknown27"}, //20.0.0+
         {28, nullptr, "Unknown28"}, //20.0.0+
-        {29, nullptr, "Unknown29"}, //21.1.0+
-        {30, nullptr, "Unknown30"}, //21.1.0+
+        {29, nullptr, "Unknown29"}, //21.0.0+
+        {30, nullptr, "Unknown30"}, //21.0.0+
     };
     // clang-format on
 
@@ -75,4 +74,3 @@ Result IDynamicRightsInterface::HasAccountRestrictedRightsInRunningApplications(
 }
 
 } // namespace Service::NS
-

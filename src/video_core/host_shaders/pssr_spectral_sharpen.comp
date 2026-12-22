@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: Copyright 2026 Dekubi Ally Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Custom Native Vulkan PSSR / FSR4-Style Spectral Contrast-Adaptive Sharpening Pass:
+// Restores micro-detail from temporal accumulation with luma-weighted anti-ringing.
+
+#version 460 core
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_history;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_output;
+
+layout(push_constant) uniform PushConstants {
+    vec2 upscale_size;
+    float sharpness;
+    float pad;
+} pc;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126f, 0.7152f, 0.0722f));
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= int(pc.upscale_size.x) || coord.y >= int(pc.upscale_size.y)) {
+        return;
+    }
+
+    vec2 inv_size = 1.0f / pc.upscale_size;
+    vec2 uv = (vec2(coord) + 0.5f) * inv_size;
+
+    vec3 c = texture(u_history, uv).rgb;
+    if (pc.sharpness <= 0.001f) {
+        imageStore(u_output, coord, vec4(c, 1.0f));
+        return;
+    }
+
+    vec3 n = texture(u_history, uv + vec2(0.0f, -inv_size.y)).rgb;
+    vec3 s = texture(u_history, uv + vec2(0.0f,  inv_size.y)).rgb;
+    vec3 w = texture(u_history, uv + vec2(-inv_size.x, 0.0f)).rgb;
+    vec3 e = texture(u_history, uv + vec2( inv_size.x, 0.0f)).rgb;
+
+    float lc = luma(c);
+    float ln = luma(n);
+    float ls = luma(s);
+    float lw = luma(w);
+    float le = luma(e);
+
+    float min_l = min(lc, min(min(ln, ls), min(lw, le)));
+    float max_l = max(lc, max(max(ln, ls), max(lw, le)));
+
+    // RCAS-style adaptive negative lobe weight (prevents ringing on high-contrast edges)
+    float hit_min = min_l / max(4.0f * max_l, 1e-4f);
+    float hit_max = (1.0f - max_l) / max(4.0f * min_l - 4.0f, -1e-4f);
+    float lobe = max(-hit_min, hit_max);
+    float weight = clamp(lobe, -0.1875f, 0.0f) * clamp(pc.sharpness, 0.0f, 1.0f);
+
+    vec3 sharpened = (c + weight * (n + s + w + e)) / (1.0f + 4.0f * weight);
+    vec3 min_rgb = min(c, min(min(n, s), min(w, e)));
+    vec3 max_rgb = max(c, max(max(n, s), max(w, e)));
+    // Allow subtle crispness without overshoot halos
+    vec3 result = clamp(sharpened, max(min_rgb - vec3(0.02f), vec3(0.0f)), min(max_rgb + vec3(0.02f), vec3(1.0f)));
+
+    imageStore(u_output, coord, vec4(result, 1.0f));
+}

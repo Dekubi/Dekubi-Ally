@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/sink/device_sink_info.h"
@@ -55,4 +54,3 @@ void DeviceSinkInfo::Update(BehaviorInfo::ErrorInfo& error_info, OutStatus& out_
 void DeviceSinkInfo::UpdateForCommandGeneration() {}
 
 } // namespace AudioCore::Renderer
-

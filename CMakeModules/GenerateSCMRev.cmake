@@ -75,4 +75,11 @@ set(BUILD_ID ${GIT_REFSPEC})
 set(BUILD_FULLNAME "${REPO_NAME} ${BUILD_VERSION} ")
 set(CXX_COMPILER "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 
+# The title bar's label. The updater spells a whole version "2" (N.0 is always N, so each release
+# has one tag and one package name), but people read it as "2.0.0": show that, keep BUILD_VERSION.
+set(BUILD_LABEL "${BUILD_VERSION}")
+if (FRIZTI_VERSION MATCHES "^[0-9]+$")
+    set(BUILD_LABEL "v${FRIZTI_VERSION}.0.0")
+endif()
+
 configure_file(scm_rev.cpp.in scm_rev.cpp @ONLY)

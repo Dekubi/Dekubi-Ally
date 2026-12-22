@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
@@ -294,4 +293,3 @@ bool IsCopyCompatible(PixelFormat format_a, PixelFormat format_b, bool native_bg
 }
 
 } // namespace VideoCore::Surface
-

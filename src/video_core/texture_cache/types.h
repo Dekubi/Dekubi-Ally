@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -92,14 +91,14 @@ constexpr u64 RECURRING_CLEAR_WINDOW = 4;
     return DrawTargetClass::Recurring;
 }
 
-/// Consecutive render frames a target must have been drawn into, this one included, to count as
-/// redrawn every frame although the game never fully clears it (a scene colour target that the
-/// sky or terrain covers instead of a clear). EDEN_NX2_ASYNC_REDRAWN, see ClassifyDrawTargets.
+/// Consecutive render frames a target must have been written in, this one included, to count as
+/// redrawn every frame although the game never fully clears it (a scene colour target the sky or
+/// terrain covers instead of a clear). FRITCHII_ASYNC_REDRAWN, see ClassifyDrawTargets.
 constexpr u32 REDRAWN_WRITE_FRAMES = 8;
 
-/// The run of consecutive render frames with a write after one in render_frame, from the frame
-/// of the image's previous write (~0 = none or discarded) and the run up to it. Several writes in
-/// one frame count once; a frame without a write starts the run again.
+/// The run of consecutive render frames with a write, after a write in render_frame, from the
+/// frame of the image's previous write (~0 = none, or contents discarded) and the run up to it.
+/// Several writes in one frame count once; a frame without a write starts the run again.
 [[nodiscard]] constexpr u32 NextWriteStreak(u64 last_write_frame, u32 streak,
                                             u64 render_frame) noexcept {
     constexpr u64 Never = ~u64{0};
@@ -233,4 +232,3 @@ struct SwizzleParameters {
 };
 
 } // namespace VideoCommon
-

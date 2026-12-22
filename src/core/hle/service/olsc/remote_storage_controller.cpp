@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/cmif_serialization.h"
@@ -39,7 +38,7 @@ IRemoteStorageController::IRemoteStorageController(Core::System& system_)
         {26, nullptr, "Unknown26"}, //20.0.0+
         {27, D<&IRemoteStorageController::GetDataInfo>, "GetDataInfoV2"}, //20.0.0+
         {28, nullptr, "Unknown28"}, //20.0.0+
-        {29, nullptr, "Unknown29"}, //21.1.0+
+        {29, nullptr, "Unknown29"}, //21.0.0+
         {800, nullptr, "Unknown800"}, //20.0.0+
         {900, nullptr, "SetLoadedDataMissing"},
         {901, nullptr, "Unknown901"}, //20.2.0+
@@ -74,4 +73,3 @@ Result IRemoteStorageController::GetDataInfo(Out<std::array<u8, 0x38>> out_data,
 }
 
 } // namespace Service::OLSC
-

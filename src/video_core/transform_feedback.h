@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -28,4 +27,3 @@ std::pair<std::array<Shader::TransformFeedbackVarying, 256>, u32> MakeTransformF
     const TransformFeedbackState& state);
 
 } // namespace VideoCommon
-

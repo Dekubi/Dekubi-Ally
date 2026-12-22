@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /* This file is part of the dynarmic project.
@@ -52,7 +52,7 @@ public:
     void InvalidateCacheRange(std::uint64_t start_address, std::size_t length);
 
     /**
-     * Dekubi: compiles the block `location` (an IR::LocationDescriptor value another JIT ran)
+     * Fritchii: compiles the block `location` (an IR::LocationDescriptor value another JIT ran)
      * without running it, so this JIT has it before the game needs it here. Only between runs,
      * from the thread that runs this JIT. Returns whether it compiled one (false: already there,
      * running, or under 256 MiB of code space left, where a full cache would be thrown away).
@@ -141,4 +141,3 @@ private:
 
 }  // namespace A64
 }  // namespace Dynarmic
-

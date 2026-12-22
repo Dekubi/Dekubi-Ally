@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -2847,9 +2846,9 @@ BSD_USA::BSD_USA(Core::System& system_, const char* name, bool is_user_,
         {38, &BSD_USA::StubReplyZeroed, "Unknown38"}, //18.0.0+
         {39, &BSD_USA::StubReplyZeroed, "Unknown39"}, //20.0.0+
         {40, &BSD_USA::StubReplyZeroed, "Unknown40"}, //20.0.0+
-        {41, &BSD_USA::StubReplyEvent, "Unknown41"}, //21.1.0+
-        {42, &BSD_USA::StubReplyZeroed, "Unknown42"}, //21.1.0+
-        {43, &BSD_USA::StubReplyZeroed, "Unknown43"}, //21.1.0+
+        {41, &BSD_USA::StubReplyEvent, "Unknown41"}, //21.0.0+
+        {42, &BSD_USA::StubReplyZeroed, "Unknown42"}, //21.0.0+
+        {43, &BSD_USA::StubReplyZeroed, "Unknown43"}, //21.0.0+
         {200, &BSD_USA::StubReplyZeroed, "SetThreadCoreMask"}, //15.0.0+
         {201, &BSD_USA::StubReplyZeroed, "GetThreadCoreMask"}, //15.0.0+
         {44, &BSD_USA::StubReplyZeroed, "Unknown44"},
@@ -2939,4 +2938,3 @@ BSD_NU::BSD_NU(Core::System& system_)
 BSD_NU::~BSD_NU() = default;
 
 } // namespace Service::Sockets
-

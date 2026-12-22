@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/k_auto_object.h"
@@ -123,4 +122,3 @@ static_assert(std::is_final_v<KTransferMemory> && std::is_base_of_v<KAutoObject,
 static_assert(std::is_base_of_v<KAutoObject, KSystemResource>);
 
 } // namespace Kernel
-

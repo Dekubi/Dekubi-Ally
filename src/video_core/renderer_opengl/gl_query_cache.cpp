@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -128,4 +127,3 @@ u64 CachedQuery::Flush([[maybe_unused]] bool async) {
 }
 
 } // namespace OpenGL
-

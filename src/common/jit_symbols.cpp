@@ -1,7 +1,8 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -23,7 +24,7 @@ std::map<std::uintptr_t, Range> ranges;
 
 bool Enabled() {
     static const bool enabled = [] {
-        // Opt-in only (Lichii): the owner's setup always sets EDEN_NX2_DEBUG_SERVER, and every
+        // Opt-in only (Fritchii): the owner's setup always sets EDEN_NX2_DEBUG_SERVER, and every
         // JIT block compile would otherwise take this lock and store a name nobody reads.
         const char* const value = std::getenv("EDEN_NX2_JIT_SYMBOLS");
         return value != nullptr && value[0] == '1';
@@ -65,6 +66,26 @@ std::optional<std::string> Lookup(const void* address) {
     return it->second.name;
 }
 
+// The sample profile (EDEN_NX2_SAMPLE_PROFILE) records raw addresses; this table at the end of
+// a recording lets the report name the guest code JIT samples ran (blocks compiled before the
+// last code cache clear only).
+bool DumpTo(const std::string& path) {
+    if (!Enabled()) {
+        return false;
+    }
+    std::FILE* file = std::fopen(path.c_str(), "w");
+    if (file == nullptr) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{mutex};
+        for (const auto& [start, range] : ranges) {
+            std::fprintf(file, "%llx %llx %s\n", static_cast<unsigned long long>(start),
+                         static_cast<unsigned long long>(range.end), range.name.c_str());
+        }
+    }
+    std::fclose(file);
+    return true;
+}
+
 } // namespace Common::JitSymbols
-
-

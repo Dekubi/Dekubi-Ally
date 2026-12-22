@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -12,4 +11,3 @@ void Decompress(std::span<const uint8_t> data, uint32_t width, uint32_t height, 
 bool IsOpaque(std::span<const uint8_t> data);
 
 } // namespace Tegra::Texture::ASTC
-

@@ -1,5 +1,10 @@
 <RCC>
     <qresource prefix="/">
+        <file>icons/settings-display.svg</file>
+        <file>icons/settings-gamepad.svg</file>
+        <file>icons/settings-audio.svg</file>
+        <file>icons/settings-system.svg</file>
+        <file>icons/settings-advanced.svg</file>
         <file>style.qss</file>
         <file>whats-new.md</file>
         <file>fonts/Inter-Regular.ttf</file>
@@ -20,6 +25,9 @@
         <file>icons/fullscreen-exit.svg</file>
         <file>icons/community.svg</file>
         <file>icons/heart.svg</file>
+        <file>oot_mods/360p.pchtxt</file>
+        <file>oot_mods/540p.pchtxt</file>
+        <file>oot_mods/720p.pchtxt</file>
     </qresource>
     <qresource prefix="/fritchii">
         <file>style.qss</file>
@@ -44,6 +52,11 @@
         <file>icons/heart.svg</file>
     </qresource>
     <qresource prefix="/dekubi">
+        <file>icons/settings-display.svg</file>
+        <file>icons/settings-gamepad.svg</file>
+        <file>icons/settings-audio.svg</file>
+        <file>icons/settings-system.svg</file>
+        <file>icons/settings-advanced.svg</file>
         <file>style.qss</file>
         <file>whats-new.md</file>
         <file>fonts/Inter-Regular.ttf</file>

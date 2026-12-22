@@ -1,5 +1,10 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Fritchii: the shader precompile system was written by Frizti for Fritchii. Additional terms
+// under GPLv3 section 7 apply to Frizti's material here (attribution "Shader precompile system by
+// Frizti (Fritchii)" must be kept): see LICENSES/Fritchii-Additional-Terms.txt. The recipe files
+// (*.nx2recipe) are not GPL; using them in other builds needs Frizti's direct permission (Discord
+// DM): see LICENSES/Fritchii-Recipe.txt.
 
 #include "video_core/nx2_precompile.h"
 
@@ -111,7 +116,7 @@ int Mode() {
     static const int mode = [] {
         const char* value = std::getenv("EDEN_NX2_PRECOMPILE");
         if (value == nullptr || *value == '\0') {
-            // On by default since 2026-11-09 (owner, with the Dekubi "Preparing shaders" screen):
+            // On by default since 2026-11-09 (owner, with the Fritchii "Preparing shaders" screen):
             // OoT first visit with an empty cache, prepared vs cold driver cache: worst walking
             // freezes ~700-850 ms -> 40-70 ms, 35 -> 43 fps. Only runs when a recipe exists.
             // EDEN_NX2_PRECOMPILE=0 turns it off.
@@ -335,4 +340,3 @@ std::filesystem::path EnsurePrecompiledFile(u64 title_id, const std::filesystem:
 }
 
 } // namespace VideoCommon::Nx2Precompile
-

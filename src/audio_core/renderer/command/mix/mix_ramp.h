@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -72,4 +71,3 @@ s32 ApplyMixRamp(std::span<s32> output, std::span<const s32> input, f32 volume_,
                  u32 sample_count);
 
 } // namespace AudioCore::Renderer
-

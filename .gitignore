@@ -72,3 +72,16 @@ externals/generated
 releases/*.zip
 _archive/
 *.nx2prep
+releases/*.tar.gz
+releases/*.AppImage
+aqtinstall.log
+
+# Dekubi: local test install, player logs and build folders never go in git
+/Dekubi_Ally/
+/Logs/
+/test-ninja/
+/.agents/
+/.claude/
+/.codex/
+__pycache__/
+*.zip

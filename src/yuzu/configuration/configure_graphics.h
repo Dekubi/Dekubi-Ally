@@ -114,11 +114,16 @@ private:
     QWidget* api_widget;
     QComboBox* aspect_ratio_combobox;
     QComboBox* resolution_combobox;
+    QComboBox* max_res_combobox{};
     QComboBox* oot_aa_combobox{};          ///< The oot_anti_aliasing choice
+    QWidget* upscaler_common_container{};  ///< Shared quality/resolution controls for all temporal upscalers
+    QWidget* dlss_settings_container{};    ///< DLSS-specific controls under Upscaler when DLSS is picked
+    class NvidiaDlssPanel* nvidia_dlss_panel{};   ///< Inside dlss_settings_container
     AmdFsr4Panel* amd_fsr4_panel{};       ///< Under it while AMD FSR 4 is picked
     IntelXessPanel* intel_xess_panel{};   ///< Under it while Intel XeSS is picked
     QLabel* filter_note{};
     QComboBox* scaling_filter_combobox{};
+    void UpdateDlssVisibility();
     void UpdateWindowFilterNote();
 };
 

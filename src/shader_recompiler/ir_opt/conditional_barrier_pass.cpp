@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/ir/program.h"
@@ -42,4 +41,3 @@ void ConditionalBarrierPass(IR::Program& program) {
 }
 
 } // namespace Shader::Optimization
-

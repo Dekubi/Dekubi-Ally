@@ -13,7 +13,7 @@
 #include "yuzu/game/game_tree.h"
 
 GameTree::GameTree(QWidget* parent) : QTreeView{parent} {
-    setAlternatingRowColors(true);
+    setAlternatingRowColors(false);
     setSelectionMode(QHeaderView::SingleSelection);
     setSelectionBehavior(QHeaderView::SelectRows);
     setVerticalScrollMode(QHeaderView::ScrollPerPixel);
@@ -22,7 +22,7 @@ GameTree::GameTree(QWidget* parent) : QTreeView{parent} {
     setEditTriggers(QHeaderView::NoEditTriggers);
     setContextMenuPolicy(Qt::CustomContextMenu);
     setAttribute(Qt::WA_AcceptTouchEvents, true);
-    setStyleSheet(QStringLiteral("QTreeView{ border: none; }"));
+    setIconSize(QSize(48, 48));
 
     connect(this, &QTreeView::expanded, this, &GameTree::OnItemExpanded);
     connect(this, &QTreeView::collapsed, this, &GameTree::OnItemExpanded);

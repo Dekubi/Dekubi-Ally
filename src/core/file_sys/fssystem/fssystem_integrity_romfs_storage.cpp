@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/fssystem/fssystem_integrity_romfs_storage.h"
@@ -28,4 +27,3 @@ void IntegrityRomFsStorage::Finalize() {
 }
 
 } // namespace FileSys
-

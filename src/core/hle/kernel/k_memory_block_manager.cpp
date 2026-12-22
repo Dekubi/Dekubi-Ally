@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/k_memory_block_manager.h"
@@ -401,4 +400,3 @@ bool KMemoryBlockManager::CheckState() const {
 }
 
 } // namespace Kernel
-

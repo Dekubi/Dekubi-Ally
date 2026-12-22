@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
@@ -280,7 +279,7 @@ public:
             {89, nullptr, "RequestExtendELicenses"},
             {90, nullptr, "RequestSyncELicenses"},
             {91, nullptr, "Unknown91"}, //6.0.0-14.1.2
-            {92, nullptr, "Unknown92"}, //21.1.0+
+            {92, nullptr, "Unknown92"}, //21.0.0+
             {93, nullptr, "RequestReportActiveELicenses"},
             {94, nullptr, "RequestReportActiveELicensesPassively"},
             {95, nullptr, "RequestRegisterDynamicRightsNotificationToken"},
@@ -649,4 +648,3 @@ void LoopProcess(Core::System& system) {
 }
 
 } // namespace Service::NIM
-

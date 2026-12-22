@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -71,8 +70,6 @@ private:
     std::chrono::steady_clock::time_point trace_last_frame{};
     u64 trace_frame{};
 
-    void InterpolateFrames(Frame* prev_frame, Frame* curr_frame);
-    Frame* previous_frame = nullptr;  // Store the previous frame for interpolation
     VkCommandBuffer BeginSingleTimeCommands();
     void EndSingleTimeCommands(VkCommandBuffer command_buffer);
     void Report() const;
@@ -99,6 +96,8 @@ private:
     vk::Instance instance;
 
     vk::DebugUtilsMessenger debug_messenger;
+    /// FRITCHII_VA_REPORT=1: the driver's GPU address binds and unbinds (device loss reports).
+    vk::DebugUtilsMessenger va_report_messenger;
 
     vk::SurfaceKHR surface;
 
@@ -112,13 +111,12 @@ private:
     BlitScreen blit_capture;
     BlitScreen blit_applet;
     RasterizerVulkan rasterizer;
+    std::optional<TurboMode> turbo_mode;
 #ifdef HAS_LSFG
     FrameGen frame_gen;
 #endif
-    std::optional<TurboMode> turbo_mode;
 
     Frame applet_frame;
 };
 
 } // namespace Vulkan
-

@@ -16,6 +16,7 @@
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "core/perf_stats.h"
 
@@ -33,6 +34,8 @@ namespace Core {
 PerfStats::PerfStats(u64 title_id_) : title_id(title_id_) {}
 
 PerfStats::~PerfStats() {
+    LogRunSummary();
+
     if (!Settings::values.record_frame_times || title_id == 0) {
         return;
     }
@@ -79,6 +82,30 @@ void PerfStats::EndSystemFrame() {
     accumulated_frametime += frame_time;
     system_frames += 1;
 
+    // The whole run past the boot frames, for the summary at game stop.
+    if (current_index > IgnoreFrames) {
+        const auto us = std::chrono::duration_cast<microseconds>(frame_time).count();
+        const std::size_t bucket =
+            std::min(static_cast<std::size_t>((std::max)(us, decltype(us){0})) / RunBucketUs,
+                     RunBuckets - 1);
+        ++run_buckets[bucket];
+        ++run_frames;
+        run_time += frame_time;
+        run_longest = (std::max)(run_longest, frame_time);
+        if (frame_time > 100ms) [[unlikely]] {
+            ++run_over_100ms;
+            LOG_WARNING(Frontend, "Dekubi spike >100ms: {:.1f} ms (frame #{})",
+                        std::chrono::duration<double, std::milli>(frame_time).count(), run_frames);
+        }
+        const u32 clamped_us = static_cast<u32>(
+            std::clamp<s64>(us, 100, 10'000'000));
+        recent_frame_us[recent_write] = clamped_us;
+        recent_write = (recent_write + 1) % RecentWindowSize;
+        if (recent_count < RecentWindowSize) {
+            ++recent_count;
+        }
+    }
+
     previous_frame_length = frame_end - previous_frame_end;
     previous_frame_end = frame_end;
 }
@@ -109,12 +136,33 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
     const auto system_us_per_second = (current_system_time_us - reset_point_system_us) / interval;
     const auto current_frames = static_cast<double>(game_frames.load(std::memory_order_relaxed));
     const auto current_fps = current_frames / interval;
+
+    double low_1pct = 0.0;
+    double low_01pct = 0.0;
+    if (recent_count >= 20) {
+        std::array<u32, RecentWindowSize> sorted{};
+        std::copy_n(recent_frame_us.begin(), recent_count, sorted.begin());
+        const auto pct_fps = [&](double share) {
+            const std::size_t idx =
+                std::min(recent_count - 1,
+                         static_cast<std::size_t>(static_cast<double>(recent_count) * (1.0 - share)));
+            std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(idx),
+                             sorted.begin() + static_cast<std::ptrdiff_t>(recent_count));
+            const u32 us = sorted[idx];
+            return us > 0 ? 1e6 / static_cast<double>(us) : 0.0;
+        };
+        low_1pct = pct_fps(0.01);
+        low_01pct = pct_fps(0.001);
+    }
+
     const PerfStatsResults results{
         .system_fps = static_cast<double>(system_frames) / interval,
         .average_game_fps = (current_fps + previous_fps) / 2.0,
         .frametime = duration_cast<DoubleSecs>(accumulated_frametime).count() /
                      static_cast<double>(system_frames),
         .emulation_speed = system_us_per_second.count() / 1'000'000.0,
+        .one_percent_low_fps = low_1pct,
+        .zero_point_one_percent_low_fps = low_01pct,
     };
 
     // Reset counters
@@ -126,6 +174,34 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
     previous_fps = current_fps;
 
     return results;
+}
+
+// One line at game stop: the run's average fps and its 1% / 0.1% lows (the fps of the slowest 1% /
+// 0.1% of frames, the same way profile_toggle.py reads its histograms), loading screens included.
+void PerfStats::LogRunSummary() const {
+    std::scoped_lock lock{object_mutex};
+
+    if (run_frames == 0) {
+        return;
+    }
+    const auto low_fps = [this](double share) {
+        const u64 need = (std::max)(u64{1}, static_cast<u64>(static_cast<double>(run_frames) * share));
+        u64 seen = 0;
+        for (std::size_t i = RunBuckets; i-- > 0;) {
+            seen += run_buckets[i];
+            if (seen >= need) {
+                return 1e6 / static_cast<double>((i + 1) * RunBucketUs);
+            }
+        }
+        return 0.0;
+    };
+    const double seconds = duration_cast<DoubleSecs>(run_time).count();
+    LOG_INFO(Frontend,
+             "Run summary: {} frames in {:.0f} s, average {:.1f} fps, 1% low {:.1f} fps, 0.1% low "
+             "{:.1f} fps, longest frame {:.1f} ms, {} frames over 100 ms",
+             run_frames, seconds, seconds > 0.0 ? static_cast<double>(run_frames) / seconds : 0.0,
+             low_fps(0.01), low_fps(0.001),
+             std::chrono::duration<double, std::milli>(run_longest).count(), run_over_100ms);
 }
 
 double PerfStats::GetLastFrameTimeScale() const {

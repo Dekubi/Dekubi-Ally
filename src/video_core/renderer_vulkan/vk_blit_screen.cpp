@@ -1,10 +1,9 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: Copyright 2024 Torzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <vulkan/vulkan_core.h>
@@ -76,9 +75,13 @@ void BlitScreen::SetWindowAdaptPass(const Device& device) {
     case Settings::ScalingFilter::Mmpx:
         window_adapt = MakeMmpx(device, swapchain_view_format);
         break;
+    case Settings::ScalingFilter::Pssr:
+        window_adapt = MakePssr(device, swapchain_view_format);
+        break;
     case Settings::ScalingFilter::Fsr:
     case Settings::ScalingFilter::Fsr3:
     case Settings::ScalingFilter::Xess:
+    case Settings::ScalingFilter::Dlss:
     case Settings::ScalingFilter::Sgsr:
     case Settings::ScalingFilter::SgsrEdge:
     case Settings::ScalingFilter::Bilinear:
@@ -157,7 +160,12 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
         }
     }
 
-    window_adapt->Draw(device, rasterizer, scheduler, image_index, layers, framebuffers, layout, frame);
+    // FRITCHII_SLOW_GPU: the frame's presentation passes (window adapt, upscalers, anti-aliasing)
+    // count apart, bracketed in recording order on the worker (one TLS load each while off).
+    scheduler.Record([](vk::CommandBuffer) { vk::NotePresentPass(true); });
+    window_adapt->Draw(device, memory_allocator, rasterizer, scheduler, image_index, layers,
+                       framebuffers, layout, frame);
+    scheduler.Record([](vk::CommandBuffer) { vk::NotePresentPass(false); });
 
     if (++image_index >= image_count) {
         image_index = 0;
@@ -200,4 +208,3 @@ vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const VkImag
 }
 
 } // namespace Vulkan
-

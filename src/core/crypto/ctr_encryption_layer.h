@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -33,4 +32,3 @@ private:
 };
 
 } // namespace Core::Crypto
-

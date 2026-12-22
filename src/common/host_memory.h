@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -23,6 +22,17 @@ enum class MemoryPermission : u32 {
     Execute = 1 << 2,
 };
 DECLARE_ENUM_FLAG_OPERATORS(MemoryPermission)
+
+/// FRITCHII_PROTECT_UNLOCKED (default 1 = on; -1 = not read yet): Windows Protect first tries
+/// VirtualProtect on the whole range without the placeholder lock (docs/fritchii/switches.md).
+/// The environment is read once, at the first Protect; live only through the debug server's
+/// set_switch (FindSwitch), which writes this value.
+inline std::atomic<int> g_protect_unlocked{-1};
+
+/// FRITCHII_ZERO_TRIM_CHUNK (live, default 0; -1 = not read yet; helper CR): the zero-page pass
+/// takes a run of pages out of the working set in calls of at most 256 pages (1) or N pages
+/// (N >= 2) instead of one call per run (docs/fritchii/switches.md). Read once per pass.
+inline std::atomic<int> g_zero_trim_chunk{-1};
 
 /**
  * A low level linear memory buffer, which supports multiple mappings
@@ -77,6 +87,14 @@ public:
         u64 unlock_us{};
         u64 unlock_runs{};
         u64 longest_unlock_us{};
+        /// FRITCHII_ZERO_TRIM_CHUNK (helper CR): the mode the pass ran with, its VirtualUnlock
+        /// calls and the longest one, and the guest map/unmap/protect calls that ran while the
+        /// pass was unlocking: how many and the longest (both arms of an A/B get these).
+        int chunk_mode{};
+        u64 unlock_calls{};
+        u64 longest_call_us{};
+        u64 guest_calls{};
+        u64 longest_guest_us{};
     };
     [[nodiscard]] static ZeroTrimPhases LastZeroTrimPhases() noexcept;
 
@@ -182,4 +200,3 @@ private:
 };
 
 } // namespace Common
-

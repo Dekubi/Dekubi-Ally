@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/control_metadata.h"
@@ -157,9 +156,9 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {425, nullptr, "Unknown425"}, //20.0.0+
         {426, nullptr, "Unknown426"}, //20.0.0+
         {427, nullptr, "Unknown427"}, //20.0.0+
-        {428, nullptr, "Unknown428"}, //21.1.0+
-        {429, nullptr, "Unknown429"}, //21.1.0+
-        {430, nullptr, "Unknown430"}, //21.1.0+
+        {428, nullptr, "Unknown428"}, //21.0.0+
+        {429, nullptr, "Unknown429"}, //21.0.0+
+        {430, nullptr, "Unknown430"}, //21.0.0+
         {502, nullptr, "RequestCheckGameCardRegistration"},
         {503, nullptr, "RequestGameCardRegistrationGoldPoint"},
         {504, nullptr, "RequestRegisterGameCard"},
@@ -174,10 +173,10 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {513, nullptr, "Unknown513"}, //20.0.0+
         {514, nullptr, "Unknown514"}, //20.0.0+
         {515, nullptr, "Unknown515"}, //20.0.0+
-        {516, nullptr, "Unknown516"}, //21.1.0+
-        {517, nullptr, "Unknown517"}, //21.1.0+
-        {518, nullptr, "Unknown518"}, //21.1.0+
-        {519, nullptr, "Unknown519"}, //21.1.0+
+        {516, nullptr, "Unknown516"}, //21.0.0+
+        {517, nullptr, "Unknown517"}, //21.0.0+
+        {518, nullptr, "Unknown518"}, //21.0.0+
+        {519, nullptr, "Unknown519"}, //21.0.0+
         {600, nullptr, "CountApplicationContentMeta"},
         {601, nullptr, "ListApplicationContentMetaStatus"},
         {602, nullptr, "ListAvailableAddOnContent"},
@@ -228,9 +227,9 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {930, nullptr, "Unknown930"}, //20.0.0+
         {931, nullptr, "Unknown931"}, //20.0.0+
         {933, nullptr, "Unknown933"}, //20.0.0+
-        {934, nullptr, "Unknown934"}, //21.1.0+
-        {935, nullptr, "Unknown935"}, //21.1.0+
-        {936, D<&IApplicationManagerInterface::Unknown936>, "Unknown936"}, //21.1.0+
+        {934, nullptr, "Unknown934"}, //21.0.0+
+        {935, nullptr, "Unknown935"}, //21.0.0+
+        {936, D<&IApplicationManagerInterface::Unknown936>, "Unknown936"}, //21.0.0+
         {1000, nullptr, "RequestVerifyApplicationDeprecated"},
         {1001, nullptr, "CorruptApplicationForDebug"},
         {1002, nullptr, "RequestVerifyAddOnContentsRights"},
@@ -347,7 +346,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {2366, nullptr, "Unknown2366"}, //20.0.0+
         {2367, nullptr, "Unknown2367"}, //20.0.0+
         {2368, nullptr, "Unknown2368"}, //20.0.0+
-        {2369, nullptr, "Unknown2369"}, //21.1.0+
+        {2369, nullptr, "Unknown2369"}, //21.0.0+
         {2400, nullptr, "GetPromotionInfo"},
         {2401, nullptr, "CountPromotionInfo"},
         {2402, nullptr, "ListPromotionInfo"},
@@ -475,7 +474,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {4095, nullptr, "Unknown4095"}, //20.0.0+
         {4096, nullptr, "Unknown4096"}, //20.0.0+
         {4097, nullptr, "Unknown4097"}, //20.0.0+
-        {4099, nullptr, "Unknown4099"}, //21.1.0+
+        {4099, nullptr, "Unknown4099"}, //21.0.0+
         {4105, D<&IApplicationManagerInterface::Unknown4105>, "Unknown4105"}, //23.0.0+
         {5000, nullptr, "Unknown5000"}, //18.0.0+
         {5001, nullptr, "Unknown5001"}, //18.0.0+
@@ -921,4 +920,3 @@ void IApplicationManagerInterface::ListApplicationIcon(HLERequestContext& ctx) {
 }
 
 } // namespace Service::NS
-

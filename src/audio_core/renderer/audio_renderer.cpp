@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/audio_render_manager.h"
@@ -66,4 +65,3 @@ Result Renderer::RequestUpdate(std::span<const u8> input, std::span<u8> performa
 }
 
 } // namespace AudioCore::Renderer
-

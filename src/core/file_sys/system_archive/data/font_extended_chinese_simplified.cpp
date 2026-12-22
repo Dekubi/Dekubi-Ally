@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/system_archive/data/font_extended_chinese_simplified.h"
@@ -18354,4 +18353,3 @@ const std::array<unsigned char, 293516> FONT_EXTENDED_CHINESE_SIMPLIFIED{{
 }};
 
 } // namespace FileSys::SystemArchive::SharedFontData
-

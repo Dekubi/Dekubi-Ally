@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/alignment.h"
@@ -105,4 +104,3 @@ void RasterizerNull::ReleaseChannel(s32 channel_id) {
 }
 
 } // namespace Null
-

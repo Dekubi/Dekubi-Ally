@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -95,4 +94,3 @@ std::size_t OffsetVfsFile::TrimToFit(std::size_t r_size, std::size_t r_offset) c
 }
 
 } // namespace FileSys
-

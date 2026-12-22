@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/sink/sink_context.h"
@@ -19,4 +18,3 @@ u32 SinkContext::GetCount() const {
 }
 
 } // namespace AudioCore::Renderer
-

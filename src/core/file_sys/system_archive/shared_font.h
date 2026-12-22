@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -14,4 +13,3 @@ VirtualDir FontChineseTraditional();
 VirtualDir FontChineseSimple();
 
 } // namespace FileSys::SystemArchive
-

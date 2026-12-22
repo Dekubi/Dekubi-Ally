@@ -4,7 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 Torzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shared_translation.h"
@@ -91,6 +91,8 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, cpu_accuracy, tr("Accuracy:"),
            tr("Change the accuracy of the emulated CPU (for debugging only)."));
     INSERT(Settings, cpu_backend, tr("Backend:"), QString());
+    INSERT(Settings, hybrid_cpu_placement, tr("Hybrid CPU Placement"),
+           tr("Places GPU and emulation threads on Intel P/E cores automatically."));
 
     INSERT(Settings, cpu_clock, tr("CPU Clocks"),
            tr("Raises the clock the emulated CPU reports, which removes some FPS limiters.\n"
@@ -136,22 +138,22 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            "other race conditions."));
 
     // Renderer
-    INSERT(Settings, renderer_backend, tr("API:"),
+    INSERT(Settings, renderer_backend, tr("Graphics API:"),
            tr("Changes the output graphics API.\nVulkan is recommended."));
-    INSERT(Settings, vulkan_device, tr("Device:"),
+    INSERT(Settings, vulkan_device, tr("Graphics card:"),
            tr("This setting selects the GPU to use (Vulkan only)."));
     INSERT(Settings, resolution_setup, tr("Resolution:"),
            tr("Forces to render at a different resolution.\n"
               "Higher resolutions require more VRAM and bandwidth.\n"
               "Options lower than 1X can cause artifacts."));
-    INSERT(Settings, scaling_filter, tr("Window Adapting Filter:"), QString());
+    INSERT(Settings, scaling_filter, tr("Window filter:"), QString());
     INSERT(Settings, game_dlss_network, tr("Use the game's own DLSS"),
            tr("Runs a Switch 2 game's own DLSS (its upscaling network, translated for this GPU) "
               "instead of AMD FSR 3.1 in its place.\nAMD FSR 3.1 still draws while the network is "
               "checked, when it can't run on this GPU, with resolution scaling, and for the rest "
               "of the session if its output fails Lichii's checks.\nTakes effect when a game "
               "starts."));
-    INSERT(Settings, fsr_sharpening_slider, tr("RCAS Sharpness:"),
+    INSERT(Settings, fsr_sharpening_slider, tr("FSR sharpness:"),
            tr("Strength of RCAS (AMD's contrast-adaptive sharpening) on the upscaler used in place "
               "of a game's DLSS (AMD FSR 3.1); 0% turns it off.\nAlso sets the sharpening "
               "of the AMD FSR 1 and SGSR window adapting filters."));
@@ -166,43 +168,48 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "EDEN_NX2_DLSS_REPLACEMENT=dlss. Without that override, its spatial workaround "
               "remains active.\nIn The Legend of Zelda: Ocarina of Time it replaces the game's "
               "upscaler at 1x resolution scale.\nTakes effect when a game starts."));
-    INSERT(Settings, nvidia_dlss_quality, tr("DLSS quality:"),
-           tr("Automatic picks the mode from the game's own resolution. Native (DLAA) keeps the "
-              "game's resolution and only smooths it. Other modes apply when they fit the game's "
-              "resolution, otherwise Automatic is used. Changes apply while playing."));
-    INSERT(Settings, anti_aliasing, tr("Anti-Aliasing Method:"),
+    INSERT(Settings, nvidia_dlss_quality, tr("Upscaler quality:"),
+           tr("Sets the quality preset for NVIDIA DLSS, PSSR (FSR 4 INT8 Vulkan), Intel XeSS, AMD "
+              "FSR 4, and AMD FSR 3.1. Automatic picks the mode from the game's resolution; Native "
+              "(AA / DLAA) renders at full resolution; Quality/Balanced/Performance/Ultra "
+              "Performance lower internal 3D render resolution for higher FPS."));
+    INSERT(Settings, anti_aliasing, tr("Anti-aliasing:"),
            tr("The anti-aliasing method to use.\nSMAA offers the best quality.\nFXAA "
               "can produce a more stable picture in lower resolutions."));
-    INSERT(Settings, oot_movie_upscale, tr("Ocarina of Time movies:"),
+    INSERT(Settings, oot_movie_upscale, tr("Cutscene videos:"),
            tr("How the title screen and cutscene videos are scaled up.\nGame's own upscaler: the "
               "game's video upscaler, which removes banding and sharpens. Fast on NVIDIA RTX, slow "
               "on GPUs that emulate its math.\nBilinear: a plain, fast stretch.\nAutomatic: the "
               "game's upscaler where the GPU runs it natively, bilinear elsewhere."));
-    INSERT(Settings, oot_anti_aliasing, tr("Ocarina of Time anti-aliasing:"),
-           tr("The Legend of Zelda: Ocarina of Time only.\nGame: the game's own anti-aliasing "
+    INSERT(Settings, oot_anti_aliasing, tr("Upscaler:"),
+           tr("The Legend of Zelda: Ocarina of Time only.\nNVIDIA DLSS: AI tensor-accelerated "
+              "neural upscaler (GeForce RTX GPUs).\nGame: the game's own anti-aliasing "
               "network, which sharpens heavily.\nNo sharpening: the image as the game renders it, "
               "without the network (faster; pairs well with a higher resolution).\nAMD FSR 3.1: "
               "AMD's upscaler in place of the game's, on any GPU. RCAS Sharpness sets its "
               "sharpening.\nAMD FSR 4: AMD's newer upscaler on Radeon RX 6000 or newer and Ryzen "
-              "AI GPUs, with AMD's files (download below). Without them, FSR 3.1 runs.\nWith Game "
-              "or No sharpening, NVIDIA DLSS replaces the game's upscaler while its setting is "
-              "on.\nTakes effect when the game starts."));
+              "AI GPUs, with AMD's files (download below). Without them, FSR 3.1 runs.\nIntel XeSS: "
+              "Intel XeSS neural upscaler.\nTakes effect when the game starts."));
     INSERT(Settings, post_shader_chain, QString(), QString());
     INSERT(Settings, post_shader_preset, QString(), QString());
     INSERT(Settings, post_shader_enabled, tr("Enable post-processing effects"),
            tr("Applies post-processing effects to the final image."));
-    INSERT(Settings, fullscreen_mode, tr("Fullscreen Mode:"),
+    INSERT(Settings, fullscreen_mode, tr("Fullscreen:"),
            tr("The method used to render the window in fullscreen.\nBorderless offers the best "
               "compatibility with the on-screen keyboard that some games request for "
               "input.\nExclusive "
               "fullscreen may offer better performance and better Freesync/Gsync support."));
-    INSERT(Settings, aspect_ratio, tr("Aspect Ratio:"),
+    INSERT(Settings, aspect_ratio, tr("Aspect ratio:"),
            tr("Stretches the renderer to fit the specified aspect ratio.\nMost games only support "
               "16:9, so modifications are required to get other ratios.\nAlso controls the "
               "aspect ratio of captured screenshots."));
     INSERT(Settings, use_disk_shader_cache, tr("Use persistent pipeline cache"),
            tr("Allows saving shaders to storage for faster loading on following game "
               "boots.\nDisabling it is only intended for debugging."));
+    INSERT(Settings, oot_fps_asked, QString(), QString());
+    INSERT(Settings, occlusion_speedup, tr("Occlusion Speedup"),
+           tr("Controls speedup method for GPU occlusion queries."));
+    INSERT(Settings, frizti_settings_revision, QString(), QString());
     INSERT(
         Settings, use_asynchronous_gpu_emulation, tr("Use asynchronous GPU emulation"),
         tr("Uses an extra CPU thread for rendering.\nThis option should always remain enabled."));
@@ -231,7 +238,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, skip_cpu_inner_invalidation, tr("Skip CPU Inner Invalidation"),
            tr("Skips certain cache invalidations during memory updates, reducing CPU usage and "
               "improving latency. This may cause soft-crashes."));
-    INSERT(Settings, vsync_mode, tr("VSync Mode:"),
+    INSERT(Settings, vsync_mode, tr("VSync:"),
            tr("FIFO (VSync) does not drop frames or exhibit tearing but is limited by the screen "
               "refresh rate.\nFIFO Relaxed allows tearing as it recovers from a slow down.\n"
               "Mailbox can have lower latency than FIFO and does not tear but may drop "
@@ -275,6 +282,8 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Controls the DMA read mode.\nUnsafe is faster, while Safe is more stable and can fix issues in some games.\nDefault follows the GPU Accuracy setting."));
     INSERT(Settings, gpu_fence_behavior, tr("GPU Fence Behavior:"),
            tr("Controls the GPU fence synchronization behavior.\nImmediate is the fastest option, but can introduce some issues.\nBalanced offers better compatibility and may fix issues in some games.\nAccurate further improves compatibility at the cost of some performance.\nDefault follows the GPU Mode setting."));
+    INSERT(Settings, fast_gpu_glitch_fix, tr("Fix Fast GPU Mode Glitches"),
+           tr("Ensures accurate macro parameter synchronization, conditional occlusion queries, and safe DMA reads in Fast GPU mode.\nEliminates flickering textures, lighting popping, and broken geometry without reducing frame rate or affecting patches."));
     INSERT(Settings, native_compute_write_mark, tr("Native compute write mark:"),
            tr("How much of a Switch 2 compute shader's storage buffer is treated as written by "
               "the GPU after each dispatch.\nAuto marks what the shader's stores can reach and "
@@ -337,6 +346,24 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, oot_30fps, tr("Ocarina of Time: 30 FPS mode (lower-end PCs)"),
            tr("Caps Ocarina of Time at 30 FPS. The game keeps its normal speed. Takes effect at "
               "once; the 60 FPS / 30 FPS button in the status bar switches it too."));
+    INSERT(Settings, battery_saver, tr("Battery saver on handhelds"),
+           tr("On a ROG Ally, Steam Deck, Legion Go or other handheld, Ocarina of Time switches to "
+              "30 FPS while the device runs on its battery, and back to your frame rate mode "
+              "when you plug it in."));
+    INSERT(Settings, oot_upscale_output, tr("Upscale Output Target"),
+           tr("The size the upscaler (DLSS, PSSR, XeSS, FSR 4, FSR 3.1) makes. Auto: 4K from the game's "
+              "1440p picture on PCs, 1080p on handhelds and low-memory PCs. Takes effect when the "
+              "game starts."));
+    INSERT(Settings, oot_render_height, tr("3D Render Resolution"),
+           tr("The size the game draws its 3D scene at before the upscaler enlarges it. Lower is "
+              "faster. Auto follows the upscaler's quality preset. Takes effect when the game "
+              "starts."));
+    INSERT(Settings, oot_dlss_jitter, tr("DLSS Sub-Pixel Camera Jitter"),
+           tr("Feeds Halton sub-pixel camera jitter to DLSS for crisper foliage and temporal detail."));
+    INSERT(Settings, oot_texture_sharpness, tr("Texture Sharpness (LOD Bias):"),
+           tr("Controls texture mipmap LOD bias when DLSS or FSR is active."));
+    INSERT(Settings, oot_lod_bias_custom, tr("Custom Texture LOD Bias:"),
+           tr("Manual mipmap LOD bias used when Texture Sharpness is set to Custom (e.g. -1.58)."));
     INSERT(Settings, oot_high_refresh, QString(), QString());
     INSERT(Settings, oot_high_refresh_cap, tr("OoT: high refresh rate (experimental)"),
            tr("Lets Ocarina of Time run above 60 FPS, up to the chosen cap, at its normal speed. "
@@ -476,7 +503,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           }});
     translations->insert({Settings::EnumMetadata<Settings::NvidiaDlssQuality>::Index(),
                           {PAIR(NvidiaDlssQuality, Automatic, tr("Automatic")),
-                           PAIR(NvidiaDlssQuality, Native, tr("Native (DLAA)")),
+                           PAIR(NvidiaDlssQuality, Native, tr("Native (AA / DLAA)")),
                            PAIR(NvidiaDlssQuality, Quality, tr("Quality")),
                            PAIR(NvidiaDlssQuality, Balanced, tr("Balanced")),
                            PAIR(NvidiaDlssQuality, Performance, tr("Performance")),
@@ -588,6 +615,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(FrameGenType, Fsr3, tr("AMD FSR 3.1 / Redstone Frame Generation")),
                               PAIR(FrameGenType, DlssG, tr("NVIDIA DLSS 3 Frame Generation (DLSS-G)")),
                               PAIR(FrameGenType, XessFg, tr("Intel XeSS Frame Generation (XeSS-FG)")),
+                              PAIR(FrameGenType, AnrFg, tr("Apex Neural Rendering (ANR FG)")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::ScalingFilter>::Index(),
                           {
@@ -609,6 +637,8 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(ScalingFilter, SgsrEdge, tr("Snapdragon Game Super Resolution EdgeDir")),
                               PAIR(ScalingFilter, Fsr3, tr("AMD FidelityFX Super Resolution 1, softer sharpening")),
                               PAIR(ScalingFilter, Xess, tr("Intel XeSS (AI Super Sampling)")),
+                              PAIR(ScalingFilter, Pssr, tr("PSSR (spatial super resolution)")),
+                              PAIR(ScalingFilter, Dlss, tr("NVIDIA DLSS (Deep Learning Super Sampling)")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::AntiAliasing>::Index(),
                           {
@@ -632,11 +662,19 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           }});
     translations->insert({Settings::EnumMetadata<Settings::OotAntiAliasing>::Index(),
                           {
-                              PAIR(OotAntiAliasing, Game, tr("Game")),
-                              PAIR(OotAntiAliasing, NoSharpening, tr("No sharpening")),
+                              PAIR(OotAntiAliasing, Dlss, tr("NVIDIA DLSS (Deep Learning Super Sampling)")),
                               PAIR(OotAntiAliasing, Fsr3, tr("AMD FSR 3.1")),
                               PAIR(OotAntiAliasing, Fsr4, tr("AMD FSR 4 / Redstone (FidelityFX SDK 2.4.0 ML)")),
+                              PAIR(OotAntiAliasing, Pssr, tr("PSSR (FSR 4 INT8 Vulkan)")),
                               PAIR(OotAntiAliasing, Xess, tr("Intel XeSS (Neural Upscaling)")),
+                              PAIR(OotAntiAliasing, Game, tr("Game's own upscaler")),
+                              PAIR(OotAntiAliasing, NoSharpening, tr("Off (No sharpening)")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::OotTextureSharpness>::Index(),
+                          {
+                              PAIR(OotTextureSharpness, Auto, tr("Auto (recommended)")),
+                              PAIR(OotTextureSharpness, Sharper, tr("Sharper")),
+                              PAIR(OotTextureSharpness, Custom, tr("Custom")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::OotRefreshCap>::Index(),
                           {
@@ -836,6 +874,26 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           {
                               PAIR(GameListMode, TreeView, tr("Tree View")),
                               PAIR(GameListMode, GridView, tr("Grid View")),
+                          }});
+
+    // Ocarina of Time's temporal upscalers (DLSS, PSSR, XeSS, FSR 4, FSR 3.1): integer settings
+    // shown as lists, keyed by their own ids. The values are output and render heights.
+    translations->insert({IntegerListKey(Settings::values.oot_upscale_output.Id()),
+                          {
+                              {0, tr("Auto")},
+                              {720, tr("720p")},
+                              {1080, tr("1080p")},
+                              {1440, tr("1440p")},
+                              {2160, tr("2160p (4K)")},
+                          }});
+    translations->insert({IntegerListKey(Settings::values.oot_render_height.Id()),
+                          {
+                              {0, tr("Auto")},
+                              {540, tr("540p")},
+                              {720, tr("720p")},
+                              {900, tr("900p")},
+                              {1080, tr("1080p")},
+                              {1440, tr("1440p (native)")},
                           }});
 
 #undef PAIR

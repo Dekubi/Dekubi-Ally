@@ -57,6 +57,9 @@ public:
 
     void ApplyConfiguration();
 
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+
 private slots:
     void OnLanguageChanged(const QString& locale);
 
@@ -69,6 +72,9 @@ private:
     void RetranslateUI();
 
     void HandleApplyButtonClicked();
+    void ToggleFullScreen();
+    void UpdateFullScreenButton();
+    class QPushButton* fullscreen_button = nullptr; ///< Dekubi UI: Full screen / F11
 
     void SetConfiguration();
     void UpdateVisibleTabs();

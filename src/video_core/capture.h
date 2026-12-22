@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -34,4 +33,3 @@ constexpr Layout::FramebufferLayout Layout{
 };
 
 } // namespace VideoCore::Capture
-

@@ -1,12 +1,13 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/find.hpp>
@@ -55,7 +56,7 @@ ProfileManager::ProfileManager() {
 
     // Create an user if none are present
     if (user_count == 0) {
-        CreateNewUser(UUID::MakeRandom(), "Eden");
+        CreateNewUser(UUID::MakeRandom(), "Fritchii");
         WriteUserSaveFile();
     }
 
@@ -401,14 +402,14 @@ void ProfileManager::ParseUserSaveFile() {
 
     if (!save.IsOpen()) {
         LOG_WARNING(Service_ACC, "Failed to load profile data from save data... Generating new "
-                                 "user 'Eden' with random UUID.");
+                                 "user 'Fritchii' with random UUID.");
         return;
     }
 
     ProfileDataRaw data;
     if (!save.ReadObject(data)) {
         LOG_WARNING(Service_ACC, "profiles.dat is smaller than expected... Generating new user "
-                                 "'Eden' with random UUID.");
+                                 "'Fritchii' with random UUID.");
         return;
     }
 
@@ -552,7 +553,20 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
     Common::FS::IterateDirEntries(
         path,
         [&good_uuids, &orphaned_profiles](const std::filesystem::directory_entry& entry) -> bool {
-            const std::string uuid = entry.path().stem().string();
+            const std::string uuid = entry.path().filename().string();
+
+            // Only a user ID names a profile folder here. Anything else, such as a title folder
+            // copied in by hand, is neither reported nor removed.
+            const auto is_hex = [](char c) {
+                return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+            };
+            if (uuid.size() != 32 || !std::ranges::all_of(uuid, is_hex)) {
+                // Most often a title's save folder copied in one level too high: say where it is,
+                // as the game won't find it there.
+                LOG_WARNING(Service_ACC, "Ignoring {} in the user saves: not a user ID folder",
+                            Common::FS::PathToUTF8String(entry.path()));
+                return true;
+            }
 
             bool override = false;
 
@@ -561,10 +575,10 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
             const auto is_empty = [&entry, &override]() -> bool {
                 try {
                     for (const auto& file : fs::recursive_directory_iterator(entry.path())) {
-                        // TODO: .dekubi_save_size is a weird file that gets created by certain games
+                        // TODO: .yuzu_save_size is a weird file that gets created by certain games
                         // I have no idea what its purpose is, but TEMPORARY SOLUTION: just mark the profile as valid if
                         // this file exists (???) e.g. for SSBU
-                        // In short: if .dekubi_save_size is the ONLY file in a profile it's probably fine to keep
+                        // In short: if .yuzu_save_size is the ONLY file in a profile it's probably fine to keep
                         if (file.path().filename().string() == FileSys::GetSaveDataSizeFileName())
                             override = true;
 
@@ -573,16 +587,21 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
                         if (file.is_regular_file() || Common::FS::IsSymlink(file.path()))
                             return false;
                     }
-                } catch (const fs::filesystem_error& e) {
+                } catch (const fs::filesystem_error&) {
                     // if we get an error--no worries, just pretend it's not empty
-                    return true;
+                    return false;
                 }
 
                 return true;
             }();
 
             if (is_empty) {
-                fs::remove_all(entry);
+                std::error_code error;
+                fs::remove_all(entry, error);
+                if (error) {
+                    LOG_WARNING(Service_ACC, "Could not remove the empty profile folder {}: {}",
+                                Common::FS::PathToUTF8String(entry.path()), error.message());
+                }
                 return true;
             }
 
@@ -632,4 +651,3 @@ void ProfileManager::SetUserPosition(u64 position, Common::UUID uuid) {
 
 
 }; // namespace Service::Account
-

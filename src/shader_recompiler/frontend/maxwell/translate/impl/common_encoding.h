@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -54,4 +53,3 @@ inline IR::FmzMode CastFmzMode(FmzMode fmz_mode) {
 }
 
 } // namespace Shader::Maxwell
-

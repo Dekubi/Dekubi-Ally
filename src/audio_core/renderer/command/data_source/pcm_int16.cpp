@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <span>
@@ -95,4 +94,3 @@ bool PcmInt16DataSourceVersion2Command::Verify(
 }
 
 } // namespace AudioCore::Renderer
-

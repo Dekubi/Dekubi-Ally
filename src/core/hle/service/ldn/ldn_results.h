@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -28,4 +27,3 @@ constexpr Result ResultLocalCommunicationVersionTooLow{ErrorModule::LDN, 113};
 constexpr Result ResultLocalCommunicationVersionTooHigh{ErrorModule::LDN, 114};
 
 } // namespace Service::LDN
-

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -292,7 +291,7 @@ struct DebugInfoCreateProcess {
 struct DebugInfoCreateThread {
     u64 thread_id;
     u64 tls_address;
-    // Removed in 11.1.0 u64 entrypoint;
+    // Removed in 11.0.0 u64 entrypoint;
 };
 
 struct DebugInfoExitProcess {
@@ -398,7 +397,7 @@ struct DebugInfoCreateProcess {
 struct DebugInfoCreateThread {
     u64 thread_id;
     u32 tls_address;
-    // Removed in 11.1.0 u32 entrypoint;
+    // Removed in 11.0.0 u32 entrypoint;
 };
 
 struct DebugInfoExitProcess {
@@ -695,4 +694,3 @@ enum class InitialProcessIdRangeInfo : u64 {
 };
 
 } // namespace Kernel::Svc
-

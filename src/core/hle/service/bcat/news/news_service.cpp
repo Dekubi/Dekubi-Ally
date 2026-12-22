@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/hle/service/bcat/news/news_service.h"
@@ -26,9 +25,9 @@ INewsService::INewsService(Core::System& system_) : ServiceFramework{system_, "I
         {30300, nullptr, "RequestImmediateReception"},
         {30400, nullptr, "DecodeArchiveFile"}, //3.0.0-18.1.0 (stub)
         {30500, nullptr, "Unknown30500"}, //8.0.0+ (stub)
-        {30900, nullptr, "Unknown30900"}, //1.1.0 (stub)
-        {30901, nullptr, "Unknown30901"}, //1.1.0 (stub)
-        {30902, nullptr, "Unknown30902"}, //1.1.0 (stub)
+        {30900, nullptr, "Unknown30900"}, //1.0.0 (stub)
+        {30901, nullptr, "Unknown30901"}, //1.0.0 (stub)
+        {30902, nullptr, "Unknown30902"}, //1.0.0 (stub)
         {40100, nullptr, "SetSubscriptionStatus"},
         {40101, D<&INewsService::RequestAutoSubscription>, "RequestAutoSubscription"}, //3.0.0+
         {40200, D<&INewsService::ClearStorage>, "ClearStorage"},
@@ -106,4 +105,3 @@ Result INewsService::GetNewsDatabaseDump() {
 }
 
 } // namespace Service::News
-

@@ -3,6 +3,12 @@
 #include "yuzu/dekubi/mod_menu.h"
 
 #include <algorithm>
+#include <set>
+#include <string>
+
+#include <fmt/format.h>
+
+#include "common/logging.h"
 
 #include <QCheckBox>
 #include <QWidget>
@@ -31,7 +37,7 @@ constexpr u64 OcarinaOfTime = 0x0400486024DEC000ULL;
 // What the built-in "Mod Menu" patch (core/file_sys/patch_manager.cpp) puts in main: its hook word
 // at the Life step, proof the build is the one these offsets are for, and its flags in BSS.
 constexpr u64 LifeHookOffset = 0x49DCB0;
-constexpr u32 LifeHookWord = 0x14DEA49C;
+constexpr u32 LifeHookWord = 0x14DEA3F0;
 constexpr u64 FlagsOffset = 0x4E9FF00;
 // OoT's game data table (docs/oot_gamedata_notes.md): main+0x4e842a8 points at it; buckets of
 // (u32 key, u32 index) at +224 (count at +236), 40-byte entries at +216 (count at +208), value +28.
@@ -243,8 +249,12 @@ void ModMenu::UpdateState() {
         return;
     }
     const bool ready = running && MainAddress(QtCommon::system->ApplicationMemory()).has_value();
+    for (auto* box : boxes) {
+        box->setEnabled(!running || ready);
+    }
     state->setText(ready ? tr("F2 opens and closes this menu.")
-                         : tr("Needs OoT 1.1.1 with \"Mod Menu (built-in)\" on in Add-Ons."));
+                         : tr("Cheats are off: this game version isn't supported (needs OoT 1.1.1)."));
+    state->setStyleSheet(ready ? QString{} : QStringLiteral("color: #ffaa00; font-weight: bold;"));
 }
 
 void ModMenu::Tick() {
@@ -252,8 +262,20 @@ void ModMenu::Tick() {
         return;
     }
     Core::Memory::Memory& memory = QtCommon::system->ApplicationMemory();
+    // Diagnostics (2.0.2: the menu opened but cheats had no effect): each reason is logged once
+    // per session, so a player's log shows where the chain stops.
+    static std::set<std::string> logged;
+    const auto log_once = [](const std::string& what) { return logged.insert(what).second; };
     const auto main = MainAddress(memory);
     if (!main) {
+        if (std::any_of(mods.begin(), mods.end(), [](const Mod& m) { return m.on; }) &&
+            log_once("main")) {
+            const Kernel::KProcess* process = QtCommon::system->ApplicationProcess();
+            const u64 code = process ? process->GetOotMainCodeAddress() : 0;
+            LOG_WARNING(Frontend, "Mod Menu: a mod is on but OoT's main isn't usable: code address "
+                                  "{:#x}, hook word {:#x} (want {:#x})",
+                        code, code ? memory.Read32(code + LifeHookOffset) : 0, LifeHookWord);
+        }
         return;
     }
     for (Mod& mod : mods) {
@@ -262,6 +284,10 @@ void ModMenu::Tick() {
             const u64 flag = *main + FlagsOffset + mod.key;
             if (memory.Read8(flag) != (mod.on ? 1 : 0)) {
                 memory.Write8(flag, mod.on ? 1 : 0);
+                if (log_once(fmt::format("flag {}", mod.key))) {
+                    LOG_INFO(Frontend, "Mod Menu: flag {} set to {} at {:#x}", mod.key, mod.on,
+                             flag);
+                }
             }
             continue;
         }
@@ -270,7 +296,15 @@ void ModMenu::Tick() {
         }
         const auto value = ValueAddress(memory, *main, mod.key);
         if (!value) {
+            if (log_once(fmt::format("value {:#x}", mod.key))) {
+                LOG_WARNING(Frontend, "Mod Menu: game data key {:#x} not found in the table at "
+                                      "main+{:#x}",
+                            mod.key, TablePointerOffset);
+            }
             continue;
+        }
+        if (log_once(fmt::format("found {:#x}", mod.key))) {
+            LOG_INFO(Frontend, "Mod Menu: game data key {:#x} at {:#x}", mod.key, *value);
         }
         const s32 current = static_cast<s32>(memory.Read32(*value));
         s32 target = mod.amount;

@@ -1,152 +1,281 @@
-/* Fritchii "Graphite": near-black, one violet accent, Inter. Colours live in the palette
-   (fritchii_ui.cpp); this file shapes the widgets. */
+/* Dekubi "Graphite": near-black, Dekubi green accent (#22c55e / #00c853), Inter.
+   Optimized for Handhelds (ROG Ally, Steam Deck, Legion Go), Tablets, and Controllers. */
 
 QToolTip {
     background: #1f1f24;
     color: #ececf1;
     border: 1px solid #2a2a30;
-    border-radius: 6px;
-    padding: 6px 8px;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
 }
 
 QMenuBar { background: #111113; }
-QMenuBar::item { padding: 6px 10px; background: transparent; border-radius: 6px; }
+QMenuBar::item { padding: 8px 14px; background: transparent; border-radius: 6px; }
 QMenuBar::item:selected { background: #1f1f24; }
 
 QMenu {
-    background: #1b1b1f;
-    border: 1px solid #2a2a30;
-    border-radius: 10px;
-    padding: 6px;
+    background: #16161a;
+    border: 1px solid #2e2e38;
+    border-radius: 12px;
+    padding: 8px 6px;
 }
-QMenu::item { padding: 7px 30px 7px 14px; border-radius: 6px; }
-QMenu::item:selected { background: rgba(0, 200, 83, 75); color: #ececf1; }
+QMenu::item {
+    min-height: 46px;
+    padding: 10px 36px 10px 18px;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #ececf1;
+}
+QMenu::item:selected, QMenu::item:focus {
+    background: #1b3824;
+    border: 2px solid #22c55e;
+    color: #ffffff;
+}
 QMenu::item:disabled { color: #55555f; }
-QMenu::separator { height: 1px; background: #2a2a30; margin: 5px 8px; }
-QMenu::indicator { width: 14px; height: 14px; left: 6px; }
+QMenu::separator { height: 1px; background: #2a2a34; margin: 8px 10px; }
+QMenu::indicator { width: 22px; height: 22px; left: 10px; }
 
 QPushButton {
     background: #1f1f24;
     border: 1px solid #2a2a30;
-    border-radius: 8px;
-    padding: 7px 18px;
+    border-radius: 10px;
+    min-height: 44px;
+    padding: 8px 22px;
+    font-size: 15px;
+    font-weight: 600;
 }
 QPushButton:hover { background: #26262c; }
 QPushButton:pressed { background: #2b2b32; }
-QPushButton:default { background: rgba(0, 200, 83, 75); color: rgba(0, 200, 83, 85); border: 1px solid rgba(0, 200, 83, 85); }
-QPushButton:default:hover { background: rgba(0, 200, 83, 75); }
+QPushButton:focus {
+    border: 3px solid #22c55e;
+    background: #233428;
+}
+QPushButton:default {
+    background: #22c55e;
+    color: #ffffff;
+    border: 1px solid #16a34a;
+}
+QPushButton:default:hover { background: #16a34a; }
+QPushButton:default:focus {
+    border: 3px solid #ffffff;
+    background: #15803d;
+}
 QPushButton:disabled { color: #55555f; background: #18181b; }
+
+/* Saves window buttons */
+QPushButton#DekubiSaveButton {
+    background: #1f1f26;
+    border: 1px solid #32323e;
+    border-radius: 10px;
+    min-height: 48px;
+    min-width: 130px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #ececf1;
+}
+QPushButton#DekubiSaveButton:hover {
+    background: #2a2a34;
+    border-color: #444452;
+}
+QPushButton#DekubiSaveButton:focus {
+    border: 3px solid #22c55e;
+    background: #223528;
+    color: #ffffff;
+}
+QPushButton#DekubiSavePrimary {
+    background: #22c55e;
+    border: none;
+    border-radius: 10px;
+    min-height: 48px;
+    min-width: 130px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #ffffff;
+}
+QPushButton#DekubiSavePrimary:hover {
+    background: #16a34a;
+}
+QPushButton#DekubiSavePrimary:focus {
+    border: 3px solid #ffffff;
+    background: #15803d;
+}
+
+QDialog#DekubiSavesDialog {
+    background: #121216;
+}
 
 QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {
     background: #18181b;
     border: 1px solid #2a2a30;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border-radius: 10px;
+    min-height: 42px;
+    padding: 8px 14px;
+    font-size: 15px;
 }
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border-color: rgba(0, 200, 83, 85); }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {
+    border: 2px solid #22c55e;
+}
 QComboBox:hover, QLineEdit:hover { border-color: #3a3a42; }
-QComboBox::drop-down { border: none; width: 26px; }
-QComboBox::down-arrow { image: url(:/fritchii/icons/chevron-down.svg); width: 12px; height: 12px; }
+QComboBox::drop-down { border: none; width: 36px; }
+QComboBox::down-arrow { image: url(:/fritchii/icons/chevron-down.svg); width: 14px; height: 14px; }
 QComboBox QAbstractItemView {
     background: #1b1b1f;
     border: 1px solid #2a2a30;
-    padding: 4px;
+    border-radius: 8px;
+    padding: 6px;
     outline: none;
-    selection-background-color: rgba(0, 200, 83, 75);
-    selection-color: #ececf1;
+    selection-background-color: #1b3824;
+    selection-color: #ffffff;
+}
+QComboBox QAbstractItemView::item {
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 15px;
 }
 
-QCheckBox, QRadioButton { spacing: 10px; }
-QCheckBox::indicator {
-    width: 16px;
-    height: 16px;
-    border-radius: 5px;
-    border: 1px solid #3a3a42;
+QCheckBox, QRadioButton {
+    spacing: 14px;
+    min-height: 42px;
+    font-size: 15px;
+}
+QCheckBox::indicator, QRadioButton::indicator, QTreeView::indicator, QListView::indicator {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 2px solid #3a3a44;
     background: #18181b;
 }
-QCheckBox::indicator:hover { border-color: rgba(0, 200, 83, 85); }
-QCheckBox::indicator:checked {
-    background: rgba(0, 200, 83, 75);
-    border-color: rgba(0, 200, 83, 85);
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTreeView::indicator:hover, QListView::indicator:hover {
+    border-color: #22c55e;
+}
+QCheckBox::indicator:focus, QRadioButton::indicator:focus, QTreeView::indicator:focus, QListView::indicator:focus {
+    border: 2px solid #22c55e;
+    background: #1a2c1f;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QTreeView::indicator:checked, QListView::indicator:checked {
+    background: #22c55e;
+    border-color: #22c55e;
     image: url(:/fritchii/icons/check.svg);
 }
-QCheckBox::indicator:disabled { background: #141416; border-color: #26262c; }
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QTreeView::indicator:disabled, QListView::indicator:disabled {
+    background: #141416;
+    border-color: #26262c;
+}
 
 QGroupBox {
     border: 1px solid #222227;
     border-radius: 12px;
     margin-top: 26px;
-    padding: 14px 12px 10px 12px;
+    padding: 16px 14px 12px 14px;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 6px;
+    left: 8px;
     color: #9a9aa8;
+    font-size: 14px;
+    font-weight: 600;
 }
 
 QTabWidget::pane { border: none; }
 QTabBar::tab {
     background: transparent;
     color: #9a9aa8;
-    padding: 8px 14px;
+    min-height: 46px;
+    padding: 12px 24px;
     border: none;
-    border-bottom: 2px solid transparent;
+    border-bottom: 3px solid transparent;
+    font-size: 15px;
+    font-weight: 600;
 }
 QTabBar::tab:hover { color: #ececf1; }
-QTabBar::tab:selected { color: #ececf1; border-bottom: 2px solid rgba(0, 200, 83, 85); }
+QTabBar::tab:selected { color: #ffffff; border-bottom: 3px solid #22c55e; font-weight: 700; }
+QTabBar::tab:focus { color: #ffffff; border-bottom: 3px solid #22c55e; background: #192b1e; }
 
-QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #2e2e35; border-radius: 4px; min-height: 32px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #2e2e35; border-radius: 4px; min-width: 32px; margin: 2px; }
-QScrollBar::handle:hover { background: #3a3a42; }
+QScrollBar:vertical { background: transparent; width: 14px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 14px; margin: 0; }
+QScrollBar::handle:vertical { background: #2e2e35; border-radius: 6px; min-height: 36px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #2e2e35; border-radius: 6px; min-width: 36px; margin: 2px; }
+QScrollBar::handle:hover, QScrollBar::handle:pressed { background: #4a4a55; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QHeaderView::section {
-    background: #111113;
+    background: #0f0f13;
     color: #9a9aa8;
     border: none;
-    border-bottom: 1px solid #222227;
-    padding: 6px 10px;
+    border-bottom: 2px solid #1f1f26;
+    padding: 10px 14px;
+    font-size: 14px;
+    font-weight: 600;
 }
-QTreeView, QListView, QTableView { border: none; outline: none; }
-QTreeView::item, QListView::item { padding: 4px; }
+QTreeView, QListView, QTableView {
+    background: #111114;
+    border: none;
+    outline: none;
+}
+QTreeView::item, QListView::item {
+    min-height: 60px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 15px;
+}
+QTreeView::item:hover, QListView::item:hover {
+    background: #1a1a22;
+}
 QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {
-    background: rgba(0, 200, 83, 75);
-    color: #ececf1;
+    background: #193021;
+    color: #ffffff;
+    border-top: 1px solid #22c55e;
+    border-bottom: 1px solid #22c55e;
+}
+QTreeView::item:focus, QListView::item:focus, QTableView::item:focus {
+    border: 2px solid #22c55e;
+    background: #1f3b28;
+    color: #ffffff;
+}
+QTreeView::item:selected:focus, QListView::item:selected:focus {
+    border: 3px solid #22c55e;
+    background: #23462f;
+    color: #ffffff;
 }
 
-QSlider::groove:horizontal { height: 4px; background: #2a2a30; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: rgba(0, 200, 83, 75); border-radius: 2px; }
+QSlider::groove:horizontal { height: 10px; background: #2a2a30; border-radius: 5px; }
+QSlider::sub-page:horizontal { background: #22c55e; border-radius: 5px; }
 QSlider::handle:horizontal {
     background: #ececf1;
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
+    width: 26px;
+    height: 26px;
+    margin: -8px 0;
+    border-radius: 13px;
+}
+QSlider::handle:horizontal:focus {
+    border: 3px solid #22c55e;
 }
 
 QProgressBar {
     background: #1f1f24;
     border: none;
-    border-radius: 4px;
+    border-radius: 6px;
+    min-height: 20px;
     text-align: center;
     color: #ececf1;
 }
-QProgressBar::chunk { background: rgba(0, 200, 83, 75); border-radius: 4px; }
+QProgressBar::chunk { background: rgba(0, 200, 83, 75); border-radius: 6px; }
 
 QStatusBar { background: #0c0c0e; color: #9a9aa8; }
 QStatusBar::item { border: none; }
-QStatusBar QLabel { color: #9a9aa8; padding: 0 6px; }
+QStatusBar QLabel { color: #9a9aa8; padding: 0 8px; }
 QPushButton#TogglableStatusBarButton, QPushButton#DockingStatusBarButton,
 QPushButton#OotFpsStatusBarButton, QPushButton#GPUStatusBarButton,
 QPushButton#RendererStatusBarButton, QPushButton#RefreshButton {
     background: transparent;
     border: none;
     color: #9a9aa8;
-    padding: 3px 10px;
+    min-height: 32px;
+    padding: 4px 12px;
     border-radius: 6px;
 }
 QPushButton#TogglableStatusBarButton:hover, QPushButton#DockingStatusBarButton:hover,
@@ -155,81 +284,615 @@ QPushButton#RendererStatusBarButton:hover, QPushButton#RefreshButton:hover {
     background: #1f1f24;
     color: #ececf1;
 }
-QPushButton#OotFpsStatusBarButton { color: rgba(0, 200, 83, 85); }
+QPushButton#TogglableStatusBarButton:focus, QPushButton#DockingStatusBarButton:focus,
+QPushButton#OotFpsStatusBarButton:focus, QPushButton#GPUStatusBarButton:focus,
+QPushButton#RendererStatusBarButton:focus, QPushButton#RefreshButton:focus {
+    border: 2px solid #22c55e;
+    background: #1f1f24;
+    color: #ececf1;
+}
+QPushButton#OotFpsStatusBarButton {
+    color: #22c55e;
+    font-weight: 700;
+}
 
 /* Settings sidebar */
 QListWidget#selectorList { background: transparent; border: none; outline: none; }
-QListWidget#selectorList::item { padding: 9px 14px; border-radius: 8px; margin: 1px 0; }
-QListWidget#selectorList::item:hover { background: #1b1b1f; }
-QListWidget#selectorList::item:selected { background: rgba(0, 200, 83, 75); color: #ececf1; }
+QListWidget#selectorList::item {
+    min-height: 52px;
+    padding: 12px 18px;
+    border-radius: 10px;
+    margin: 3px 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+QListWidget#selectorList::item:hover { background: #1b1b22; }
+QListWidget#selectorList::item:focus {
+    border: 3px solid #22c55e;
+    background: #1e3324;
+    color: #ffffff;
+}
+QListWidget#selectorList::item:selected {
+    background: #15803d;
+    color: #ffffff;
+}
+QListWidget#selectorList::item:selected:focus {
+    background: #166534;
+    border: 3px solid #00e676;
+    color: #ffffff;
+}
 
-/* What's New and the update dialog */
-QLabel#FritchiiDialogTitle { font-size: 24px; font-weight: 500; color: #ececf1; }
-QTextBrowser#FritchiiNotes { background: transparent; border: none; font-size: 15px; }
-
-/* Preparing shaders (fritchii/precompile_gate.cpp) */
-QDialog#FritchiiPrepare { background: #111113; }
-QLabel#FritchiiLead { font-size: 16px; color: #c9c9d3; }
-QProgressBar#FritchiiPrepareBar { background: #1f1f24; border: none; border-radius: 6px; }
-QProgressBar#FritchiiPrepareBar::chunk { background: rgba(0, 200, 83, 75); border-radius: 6px; }
-QLabel#FritchiiStatusNote { color: rgba(0, 200, 83, 85); padding: 0 10px; }
-
-/* In-game control strip (fritchii/game_controls.cpp) */
-QToolButton#FritchiiStripButton { background: transparent; border: none; border-radius: 10px; }
-QToolButton#FritchiiStripButton:hover { background: rgba(0, 200, 83, 75); }
-QToolButton#FritchiiStripButton:pressed { background: rgba(0, 200, 83, 75); }
-
-/* Home and rail (fritchii/home.cpp) */
-QWidget#FritchiiRail { background: #0c0c0e; }
-QToolButton#FritchiiRailButton {
+/* What's New and dialogs */
+QLabel#LichiiDialogTitle, QLabel#FritchiiDialogTitle, QLabel#DekubiDialogTitle {
+    font-size: 24px;
+    font-weight: 500;
+    color: #ececf1;
+}
+QTextBrowser#LichiiNotes, QTextBrowser#FritchiiNotes {
     background: transparent;
     border: none;
-    border-radius: 12px;
-    padding: 10px;
+    font-size: 15px;
 }
-QToolButton#FritchiiRailButton:hover { background: #1b1b1f; }
-QToolButton#FritchiiRailButton:checked { background: #1f1b2e; }
-QWidget#FritchiiHome { background: #111113; }
-QLabel#FritchiiHeroTitle { font-size: 30px; font-weight: 500; color: #ececf1; }
-QLabel#FritchiiSection { font-size: 14px; color: #9a9aa8; }
-QPushButton#FritchiiPlay {
+
+/* Preparing shaders */
+QDialog#LichiiPrepare, QDialog#FritchiiPrepare { background: #111113; }
+QLabel#LichiiLead, QLabel#FritchiiLead { font-size: 16px; color: #c9c9d3; }
+QProgressBar#LichiiPrepareBar, QProgressBar#FritchiiPrepareBar {
+    background: #1f1f24;
+    border: none;
+    border-radius: 6px;
+    min-height: 22px;
+}
+QProgressBar#LichiiPrepareBar::chunk, QProgressBar#FritchiiPrepareBar::chunk {
     background: rgba(0, 200, 83, 75);
-    color: rgba(0, 200, 83, 85);
-    border: none;
-    border-radius: 8px;
-    min-height: 44px;
-    max-height: 44px;
-    padding: 0 30px;
-    font-size: 16px;
-    font-weight: 500;
+    border-radius: 6px;
 }
-QPushButton#FritchiiLink {
-    background: #1b1b1f;
+QLabel#LichiiStatusNote, QLabel#FritchiiStatusNote {
+    color: rgba(0, 200, 83, 85);
+    padding: 0 10px;
+}
+
+/* In-game control strip */
+QToolButton#LichiiStripButton, QToolButton#FritchiiStripButton {
+    background: #1f1f26;
+    border: 1px solid #33333f;
+    border-radius: 14px;
+    min-height: 56px;
+    max-height: 56px;
+    min-width: 56px;
+    max-width: 56px;
+}
+QToolButton#LichiiStripButton:hover, QToolButton#FritchiiStripButton:hover {
+    background: #2c2c38;
+    border-color: #4a4a5e;
+}
+QToolButton#LichiiStripButton:focus, QToolButton#FritchiiStripButton:focus {
+    border: 3px solid #22c55e;
+    background: #1b3824;
+}
+QToolButton#LichiiStripButton:pressed, QToolButton#FritchiiStripButton:pressed {
+    background: #15803d;
+    border: 2px solid #22c55e;
+}
+QToolButton#LichiiStripButton[paused="true"] {
+    background: #1b3a24;
+    border: 2px solid #22c55e;
+}
+
+/* Stop button: red warning indicator on hover/pressed so users don't accidentally close games */
+QToolButton#LichiiStripStop {
+    background: #1f1f26;
+    border: 1px solid #33333f;
+    border-radius: 14px;
+    min-height: 56px;
+    max-height: 56px;
+    min-width: 56px;
+    max-width: 56px;
+}
+QToolButton#LichiiStripStop:hover {
+    background: #451a1a;
+    border-color: #ef4444;
+}
+QToolButton#LichiiStripStop:pressed {
+    background: #b91c1c;
+    border-color: #ef4444;
+}
+QToolButton#LichiiStripStop:focus {
+    border: 3px solid #ef4444;
+    background: #451a1a;
+}
+
+/* Home and rail */
+QWidget#LichiiRail, QWidget#FritchiiRail {
+    background: #0d0d10;
+    border-right: 1px solid #1e1e26;
+}
+QToolButton#LichiiRailButton, QToolButton#FritchiiRailButton {
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 12px;
+    padding: 6px 2px 5px 2px;
+    min-height: 58px;
+    max-height: 58px;
+    min-width: 68px;
+    max-width: 68px;
+    color: #9a9aa8;
+    font-size: 11px;
+    font-weight: 600;
+}
+QToolButton#LichiiRailButton:hover, QToolButton#FritchiiRailButton:hover {
+    background: #18181f;
+    border-color: #2b2b36;
     color: #ececf1;
-    border: none;
+}
+QToolButton#LichiiRailButton:focus, QToolButton#FritchiiRailButton:focus {
+    background: #1b2820;
+    border: 3px solid #22c55e;
+    color: #ffffff;
+}
+QToolButton#LichiiRailButton:checked, QToolButton#FritchiiRailButton:checked {
+    background: #15251a;
+    border: 1px solid #22c55e;
+    color: #22c55e;
+    font-weight: 700;
+}
+QToolButton#LichiiRailButton:checked:focus, QToolButton#FritchiiRailButton:checked:focus {
+    background: #1b3022;
+    border: 3px solid #00e676;
+    color: #ffffff;
+}
+
+/* Sidebar edge toggle overlay handle & collapse button */
+QToolButton#LichiiEdgeToggle {
+    background: rgba(18, 18, 23, 0.92);
+    border: 1px solid rgba(34, 197, 94, 0.45);
+    border-left: none;
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+    color: #22c55e;
+    font-size: 11px;
+    font-weight: 800;
+    min-width: 16px;
+    max-width: 16px;
+    min-height: 46px;
+    max-height: 46px;
+    padding: 0;
+    margin: 0;
+}
+QToolButton#LichiiEdgeToggle:hover {
+    background: #1b2820;
+    border-color: #22c55e;
+    color: #ffffff;
+}
+QToolButton#LichiiEdgeToggle:pressed {
+    background: #152218;
+    color: #22c55e;
+}
+
+QToolButton#LichiiRailCollapse {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 8px;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 700;
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 32px;
+    max-height: 32px;
+}
+QToolButton#LichiiRailCollapse:hover {
+    background: rgba(34, 197, 94, 0.18);
+    border-color: #22c55e;
+    color: #22c55e;
+}
+QToolButton#LichiiRailCollapse:pressed {
+    background: #16a34a;
+    color: #021208;
+}
+
+/* In-game Overlay Resume Buttons */
+QPushButton#LichiiResumeBtn {
+    background: rgba(34, 197, 94, 0.16);
+    color: #4ade80;
+    border: 2px solid #22c55e;
+    border-radius: 20px;
     min-height: 38px;
-    max-height: 38px;
-    padding: 0 18px;
+    padding: 0 20px;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+QPushButton#LichiiResumeBtn:hover {
+    background: #22c55e;
+    color: #021208;
+}
+QPushButton#LichiiResumeBtn:focus {
+    background: #22c55e;
+    color: #021208;
+    border: 3px solid #ffffff;
+}
+QPushButton#LichiiResumeBtn:pressed {
+    background: #16a34a;
+    color: #ffffff;
+}
+
+QPushButton#LichiiResumeHeroBtn {
+    background: rgba(34, 197, 94, 0.18);
+    color: #4ade80;
+    border: 2px solid #22c55e;
+    border-radius: 26px;
+    min-height: 52px;
+    padding: 0 28px;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+QPushButton#LichiiResumeHeroBtn:hover {
+    background: #22c55e;
+    color: #021208;
+}
+QPushButton#LichiiResumeHeroBtn:focus {
+    background: #22c55e;
+    color: #021208;
+    border: 3px solid #ffffff;
+}
+QPushButton#LichiiResumeHeroBtn:pressed {
+    background: #16a34a;
+    color: #ffffff;
+}
+
+QWidget#LichiiLibraryResumeBanner {
+    background: #0f1015;
+    border-bottom: 2px solid rgba(34, 197, 94, 0.45);
+}
+
+QWidget#LichiiHome, QWidget#FritchiiHome { background: transparent; }
+QLabel#LichiiCover {
+    border-radius: 18px;
+    border: 2px solid rgba(34, 197, 94, 0.45);
+    background: rgba(12, 13, 18, 0.72);
+}
+QLabel#LichiiSelectedTileTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: #f1f5f9;
+    background: transparent;
+}
+QLabel#LichiiHeroTitle, QLabel#FritchiiHeroTitle {
+    font-size: 40px;
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: -0.6px;
+    background: transparent;
+}
+QLabel#LichiiHeroSubtitle {
     font-size: 15px;
     font-weight: 500;
+    color: #cbd5e1;
+    background: transparent;
 }
-QPushButton#FritchiiLink:hover { background: #26222f; }
-QPushButton#FritchiiLink:pressed { background: #1f1b2e; }
-QPushButton#FritchiiPlay:hover { background: rgba(0, 200, 83, 75); }
-QPushButton#FritchiiPlay:pressed { background: rgba(0, 200, 83, 75); }
-QToolButton#FritchiiTile {
+QLabel#LichiiShelfTitle {
+    font-size: 12px;
+    font-weight: 800;
+    color: #94a3b8;
+    letter-spacing: 1.5px;
+    background: transparent;
+}
+
+QPushButton#LichiiPlay, QPushButton#FritchiiPlay {
+    background: #22c55e;
+    color: #021208;
+    border: none;
+    border-radius: 26px;
+    min-height: 52px;
+    padding: 0 34px;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+QPushButton#LichiiPlay:hover, QPushButton#FritchiiPlay:hover {
+    background: #16a34a;
+    color: #ffffff;
+}
+QPushButton#LichiiPlay:focus, QPushButton#FritchiiPlay:focus {
+    border: 3px solid #ffffff;
+    background: #22c55e;
+    color: #021208;
+}
+QPushButton#LichiiPlay:pressed, QPushButton#FritchiiPlay:pressed {
+    background: #15803d;
+    color: #ffffff;
+}
+
+QPushButton#LichiiHeroOptions {
+    background: rgba(20, 22, 30, 0.78);
+    color: #f1f5f9;
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    border-radius: 26px;
+    min-width: 52px;
+    max-width: 52px;
+    min-height: 52px;
+    max-height: 52px;
+    padding: 0;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+QPushButton#LichiiHeroOptions:hover {
+    background: rgba(34, 38, 50, 0.90);
+    border-color: rgba(255, 255, 255, 0.32);
+    color: #ffffff;
+}
+QPushButton#LichiiHeroOptions:focus {
+    background: rgba(24, 44, 30, 0.90);
+    border: 3px solid #22c55e;
+    color: #ffffff;
+}
+QPushButton#LichiiHeroOptions:pressed {
+    background: rgba(14, 15, 22, 0.95);
+}
+
+QPushButton#LichiiHeroSecondary {
+    background: rgba(22, 22, 32, 0.78);
+    color: #f1f5f9;
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    border-radius: 26px;
+    min-height: 52px;
+    padding: 0 24px;
+    font-size: 15px;
+    font-weight: 600;
+}
+QPushButton#LichiiHeroSecondary:hover {
+    background: #222230;
+    border-color: #444458;
+    color: #ffffff;
+}
+QPushButton#LichiiHeroSecondary:focus {
+    background: #18281d;
+    border: 3px solid #22c55e;
+    color: #ffffff;
+}
+QPushButton#LichiiHeroSecondary:pressed {
+    background: #121218;
+}
+
+QPushButton#LichiiLink, QPushButton#FritchiiLink {
+    background: rgba(14, 15, 22, 0.65);
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 20px;
+    min-height: 40px;
+    padding: 0 18px;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#LichiiLink:hover, QPushButton#FritchiiLink:hover {
+    background: rgba(28, 30, 42, 0.84);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: #ffffff;
+}
+QPushButton#LichiiLink:focus, QPushButton#FritchiiLink:focus {
+    background: #18281d;
+    border: 2px solid #22c55e;
+    color: #ffffff;
+}
+QPushButton#LichiiLink:pressed, QPushButton#FritchiiLink:pressed {
+    background: rgba(14, 15, 22, 0.85);
+}
+
+QToolButton#LichiiShelfNav {
+    background: rgba(14, 15, 22, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 18px;
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: 700;
+}
+QToolButton#LichiiShelfNav:hover {
+    background: rgba(28, 30, 42, 0.86);
+    color: #ffffff;
+}
+QToolButton#LichiiShelfNav:focus {
+    border: 2px solid #22c55e;
+    color: #ffffff;
+}
+
+QScrollArea#LichiiScrollArea {
     background: transparent;
     border: none;
-    border-radius: 12px;
-    padding: 8px;
-    color: #c9c9d3;
-    font-size: 13px;
 }
-QToolButton#FritchiiTile:hover { background: #1b1b1f; color: #ececf1; }
+QWidget#LichiiRowBox {
+    background: transparent;
+}
+
+QToolButton#LichiiTile, QToolButton#FritchiiTile {
+    background: rgba(15, 16, 22, 0.72);
+    border: 2px solid rgba(255, 255, 255, 0.10);
+    border-radius: 18px;
+    padding: 4px;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 600;
+}
+QToolButton#LichiiTile:hover, QToolButton#FritchiiTile:hover {
+    background: rgba(26, 28, 38, 0.86);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+QToolButton#LichiiTile:focus, QToolButton#FritchiiTile:focus {
+    background: rgba(24, 34, 28, 0.86);
+    border: 3px solid #22c55e;
+    color: #ffffff;
+}
+QToolButton#LichiiTile[active="true"] {
+    background: rgba(17, 40, 24, 0.78);
+    border: 3px solid #22c55e;
+    border-radius: 22px;
+    color: #ffffff;
+}
+QToolButton#LichiiTile[active="true"]:focus {
+    background: rgba(21, 53, 32, 0.86);
+    border: 3px solid #4ade80;
+    border-radius: 22px;
+    color: #ffffff;
+}
+
+QWidget#LichiiGuide {
+    background: transparent;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    padding-top: 6px;
+}
+
+/* Mod menu cards */
+QFrame#DekubiModCard {
+    background: #18181b;
+    border: 1px solid #2a2a30;
+    border-radius: 12px;
+    padding: 12px;
+}
+QFrame#DekubiModCard:focus {
+    border: 2px solid #22c55e;
+}
+QLabel#DekubiModTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: #ececf1;
+}
 
 /* Switches window */
 QLabel#DekubiSwitchesSection { font-size: 16px; font-weight: 600; color: #ececf1; }
 QTextEdit#DekubiSwitchesInUse { background: #141417; color: #c9c9d3; }
 QLabel#DekubiSwitchesProblems { color: #f87171; font-size: 15px; }
-QLabel#DekubiSwitchesSaved { color: #a78bfa; font-size: 15px; }
+QLabel#DekubiSwitchesSaved { color: #22c55e; font-size: 15px; }
+
+/* Per-Game Configuration Dialog (Game Settings) */
+QDialog#ConfigurePerGame QTabBar::tab {
+    padding: 10px 14px;
+    font-size: 14px;
+}
+QDialog#ConfigurePerGame QTreeView::item {
+    min-height: 52px;
+    padding: 6px 10px;
+}
+QPushButton#zip, QPushButton#folder {
+    min-height: 48px;
+    min-width: 170px;
+    font-size: 15px;
+    font-weight: 600;
+}
+QDialog#ConfigurePerGame QDialogButtonBox QPushButton {
+    min-height: 46px;
+    min-width: 110px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+/* Public Room Browser (Lobby) Handheld & Touch Styling */
+QWidget#Lobby {
+    background: #0c0d12;
+}
+QWidget#Lobby QLabel {
+    color: #cbd5e1;
+    font-size: 13px;
+    font-weight: 700;
+}
+QWidget#Lobby QLineEdit#nickname, QWidget#Lobby QLineEdit#search {
+    background: #14151c;
+    border: 1.5px solid #232530;
+    border-radius: 10px;
+    padding: 6px 14px;
+    color: #f1f5f9;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 40px;
+}
+QWidget#Lobby QLineEdit#nickname:focus, QWidget#Lobby QLineEdit#search:focus {
+    border-color: #22c55e;
+    background: #181d19;
+}
+QWidget#Lobby QCheckBox {
+    color: #cbd5e1;
+    font-size: 13px;
+    font-weight: 600;
+    spacing: 8px;
+    min-height: 34px;
+}
+QWidget#Lobby QCheckBox::indicator {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1.5px solid #3b3d4f;
+    background: #14151c;
+}
+QWidget#Lobby QCheckBox::indicator:hover {
+    border-color: #22c55e;
+}
+QWidget#Lobby QCheckBox::indicator:checked {
+    background: #22c55e;
+    border-color: #22c55e;
+}
+QWidget#Lobby QPushButton#refresh_list {
+    background: #16241b;
+    border: 1.5px solid #22c55e;
+    border-radius: 12px;
+    color: #4ade80;
+    font-size: 13px;
+    font-weight: 700;
+    min-height: 42px;
+    padding: 0 18px;
+}
+QWidget#Lobby QPushButton#refresh_list:hover {
+    background: #22c55e;
+    color: #021208;
+}
+QWidget#Lobby QPushButton#refresh_list:pressed {
+    background: #15803d;
+    color: #ffffff;
+}
+QWidget#Lobby QPushButton#join_button {
+    background: #22c55e;
+    color: #021208;
+    border: none;
+    border-radius: 22px;
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    min-height: 46px;
+    padding: 0 24px;
+}
+QWidget#Lobby QPushButton#join_button:hover {
+    background: #16a34a;
+    color: #ffffff;
+}
+QWidget#Lobby QPushButton#join_button:focus {
+    border: 3px solid #ffffff;
+}
+QWidget#Lobby QPushButton#join_button:pressed {
+    background: #15803d;
+    color: #ffffff;
+}
+QWidget#Lobby QPushButton#direct_connect_button,
+QWidget#Lobby QPushButton#host_room_button,
+QWidget#Lobby QPushButton#close_button {
+    background: #161622;
+    border: 1.5px solid #2e2e42;
+    border-radius: 14px;
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 46px;
+    padding: 0 18px;
+}
+QWidget#Lobby QPushButton#direct_connect_button:hover,
+QWidget#Lobby QPushButton#host_room_button:hover,
+QWidget#Lobby QPushButton#close_button:hover {
+    background: #222232;
+    border-color: #4ade80;
+    color: #ffffff;
+}
+QWidget#Lobby QPushButton#direct_connect_button:focus,
+QWidget#Lobby QPushButton#host_room_button:focus,
+QWidget#Lobby QPushButton#close_button:focus {
+    border: 2px solid #22c55e;
+}

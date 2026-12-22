@@ -1,8 +1,10 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <atomic>
+#include <chrono>
 
 #ifdef _WIN32
 
@@ -61,6 +63,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "common/alignment.h"
@@ -69,6 +72,7 @@
 #include "common/div_ceil.h"
 #include "common/free_region_manager.h"
 #include "common/host_memory.h"
+#include "common/memory_detect.h"
 #include "common/logging.h"
 
 #if defined(__ANDROID__) && __ANDROID_API__ < 30
@@ -82,6 +86,49 @@ static int memfd_create(const char* name, unsigned int flags) {
 #endif
 
 namespace Common {
+
+namespace {
+// Guest map/unmap/protect calls under way (Windows): the zero-page pass gives way to them between
+// its unlock runs (fable52_answer_backdraw (b) fix 1: host unmap/protect stalled up to 12.2 ms
+// during a pass in the Stalchild fight, 424.55 s and 440.35 s).
+std::atomic<int> g_guest_mapping_in_flight{};
+// FRITCHII_ZERO_TRIM_CHUNK's numbers (helper CR): while a pass makes its VirtualUnlock calls, the
+// guest map/unmap/protect calls that start are timed (count, longest), for the pass line. One
+// relaxed load per call otherwise.
+std::atomic<bool> g_zero_trim_unlocking{false};
+std::atomic<u64> g_guest_calls_in_unlock{0};
+std::atomic<u64> g_longest_guest_in_unlock_ns{0};
+// Split Unmaps (Windows) whose kept parts had protections put back, and those runs: for the
+// "Host protect" line.
+[[maybe_unused]] std::atomic<u64> g_split_protect_splits{0};
+[[maybe_unused]] std::atomic<u64> g_split_protect_runs{0};
+struct GuestMappingInFlight {
+    GuestMappingInFlight() noexcept {
+        g_guest_mapping_in_flight.fetch_add(1, std::memory_order_relaxed);
+        if (g_zero_trim_unlocking.load(std::memory_order_relaxed)) [[unlikely]] {
+            start = std::chrono::steady_clock::now();
+            timed = true;
+        }
+    }
+    ~GuestMappingInFlight() {
+        g_guest_mapping_in_flight.fetch_sub(1, std::memory_order_relaxed);
+        if (timed) [[unlikely]] {
+            const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - start)
+                                                .count());
+            g_guest_calls_in_unlock.fetch_add(1, std::memory_order_relaxed);
+            u64 longest = g_longest_guest_in_unlock_ns.load(std::memory_order_relaxed);
+            while (ns > longest && !g_longest_guest_in_unlock_ns.compare_exchange_weak(
+                                       longest, ns, std::memory_order_relaxed)) {
+            }
+        }
+    }
+    std::chrono::steady_clock::time_point start{};
+    bool timed = false;
+    GuestMappingInFlight(const GuestMappingInFlight&) = delete;
+    GuestMappingInFlight& operator=(const GuestMappingInFlight&) = delete;
+};
+} // Anonymous namespace
 
 [[maybe_unused]] constexpr size_t PageAlignment = 0x1000;
 [[maybe_unused]] constexpr int BackingAttempts = 5; // fastmem backing allocation tries (Windows)
@@ -189,8 +236,8 @@ LONG CALLBACK ReservedPageHandler(PEXCEPTION_POINTERS info) {
     u8* const region_begin = static_cast<u8*>(region.BaseAddress);
     u8* const begin = (std::max)(granule, region_begin);
     u8* const end = (std::min)(granule + Granule, region_begin + region.RegionSize);
-    if (VirtualAlloc(begin, static_cast<size_t>(end - begin), MEM_COMMIT, PAGE_READWRITE) ==
-        nullptr) {
+    // Quiet: an exception handler must not allocate for a log line.
+    if (!Common::CommitPagesWaiting(begin, static_cast<u64>(end - begin), true)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if (g_net_commits.fetch_add(1, std::memory_order_relaxed) == 0) {
@@ -305,8 +352,7 @@ public:
         if (offset >= end) {
             return true;
         }
-        if (VirtualAlloc(backing_base + offset, end - offset, MEM_COMMIT, PAGE_READWRITE) ==
-            nullptr) {
+        if (!Common::CommitPagesWaiting(backing_base + offset, end - offset)) {
             LOG_CRITICAL(HW_Memory,
                          "EDEN_NX2_SEC_RESERVE: committing {:#x} bytes of guest memory at {:#x} "
                          "failed, error {}",
@@ -325,6 +371,7 @@ public:
     }
 
     void Map(size_t virtual_offset, size_t host_offset, size_t length, MemoryPermission perms) {
+        const GuestMappingInFlight in_flight;
         const Common::Nx2Hitch::Scope timed{Common::Nx2Hitch::Cause::HostMap, length}; // before the lock
         std::unique_lock lock{placeholder_mutex};
         if (!IsNiechePlaceholder(virtual_offset, length)) {
@@ -337,6 +384,7 @@ public:
     }
 
     void Unmap(size_t virtual_offset, size_t length) {
+        const GuestMappingInFlight in_flight;
         const Common::Nx2Hitch::Scope timed{Common::Nx2Hitch::Cause::HostUnmap, length}; // before the lock
         std::scoped_lock lock{placeholder_mutex};
 
@@ -358,8 +406,45 @@ public:
         }
         const size_t virtual_end = virtual_offset + length;
 
+        const GuestMappingInFlight in_flight;
         const Common::Nx2Hitch::Scope timed{Common::Nx2Hitch::Cause::HostProtect, length}; // before the lock
+        // FRITCHII_PROTECT_UNLOCKED (port of zortos293/Lichii #1780): nearly every call protects
+        // a range inside one mapped view, which VirtualProtect changes whole without the lock.
+        // It refuses a range that reaches a placeholder or a second view (one Map or Unmap is
+        // making or taking apart, or a range across views): those take the lock below, which
+        // gives each view of the range the same flags. Map and Unmap hold the lock across their
+        // kernel calls, which slow down when the game maps memory in bulk (zone changes), and
+        // the write-trap protections, thousands a second, queued behind them. Any interleaving
+        // ends as a Protect done wholly before or after the Map or Unmap: a view in place is the
+        // range's final view, a placeholder sends the call to the locked path.
+        // The one exception is a partial Unmap that splits a view: it unmaps the whole view and
+        // maps the kept parts again read-write (UnmapOnePlaceholder), then puts back the
+        // protections it read from them after it made split_unmap_seq odd. A protection that
+        // landed on the old view after that read would be lost: split_unmap_seq is odd from
+        // before the read until after the restore, and a call that saw it odd or changed is
+        // redone under the lock (VirtualProtect is idempotent), after the restore.
+        const bool unlocked = ProtectUnlocked();
+        bool redo = false;
+        if (unlocked) {
+            const u64 seq_before = split_unmap_seq.load(std::memory_order_seq_cst);
+            if ((seq_before & 1) != 0) {
+                redo = true;
+            } else {
+                DWORD old_flags{};
+                if (VirtualProtect(virtual_base + virtual_offset, length, new_flags, &old_flags)) {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                    if (split_unmap_seq.load(std::memory_order_seq_cst) == seq_before) {
+                        NoteProtect(ProtectPath::Unlocked);
+                        return;
+                    }
+                    redo = true;
+                }
+            }
+        }
         std::scoped_lock lock{placeholder_mutex};
+        if (unlocked) {
+            NoteProtect(redo ? ProtectPath::SplitRedo : ProtectPath::Fallback);
+        }
         auto [it, end] = placeholders.equal_range({virtual_offset, virtual_end});
         while (it != end) {
             const size_t offset = (std::max)(it->lower(), virtual_offset);
@@ -369,6 +454,69 @@ public:
                 LOG_CRITICAL(HW_Memory, "Failed to change virtual memory protect rules");
             }
             ++it;
+        }
+    }
+
+    /// FRITCHII_PROTECT_UNLOCKED's value, read from the environment on first use.
+    static bool ProtectUnlocked() {
+        int value = g_protect_unlocked.load(std::memory_order_relaxed);
+        if (value < 0) [[unlikely]] {
+            const char* const env = std::getenv("FRITCHII_PROTECT_UNLOCKED");
+            int unset = -1;
+            g_protect_unlocked.compare_exchange_strong(
+                unset, env != nullptr ? std::atoi(env) : 1, std::memory_order_relaxed);
+            value = g_protect_unlocked.load(std::memory_order_relaxed);
+        }
+        return value > 0;
+    }
+
+    enum class ProtectPath { Unlocked, Fallback, SplitRedo };
+
+    /// Counts Protect calls done without the lock, ones that fell back to it and ones redone
+    /// under it after a split Unmap (split_unmap_seq), and logs them every 10 s while the switch
+    /// is on (the fallbacks and redos are the calls that still wait): at info level only when a
+    /// window had a fallback, a redo or a new split Unmap with protections put back; a window
+    /// of unlocked calls alone is a debug line (review R3 should-fix 6: 6 lines a minute for
+    /// every Windows player otherwise).
+    static void NoteProtect(ProtectPath path) {
+        static std::atomic<u64> fast{};
+        static std::atomic<u64> locked{};
+        static std::atomic<u64> redone{};
+        static std::atomic<u64> next_report_ns{};
+        static std::atomic<u64> reported_splits{};
+        (path == ProtectPath::Unlocked   ? fast
+         : path == ProtectPath::Fallback ? locked
+                                         : redone)
+            .fetch_add(1, std::memory_order_relaxed);
+        const u64 now = Common::Nx2Hitch::NowNs();
+        u64 due = next_report_ns.load(std::memory_order_relaxed);
+        if (now < due) {
+            return;
+        }
+        constexpr u64 Window = u64{10'000'000'000};
+        if (!next_report_ns.compare_exchange_strong(due, now + Window,
+                                                    std::memory_order_relaxed)) {
+            return;
+        }
+        const u64 fast_count = fast.exchange(0, std::memory_order_relaxed);
+        const u64 locked_count = locked.exchange(0, std::memory_order_relaxed);
+        const u64 redone_count = redone.exchange(0, std::memory_order_relaxed);
+        const u64 splits = g_split_protect_splits.load(std::memory_order_relaxed);
+        const bool new_splits =
+            reported_splits.exchange(splits, std::memory_order_relaxed) != splits;
+        if (due == 0) {
+            return;
+        }
+        constexpr const char* Line =
+            "Host protect in the last 10 s (FRITCHII_PROTECT_UNLOCKED): {} without the lock, {} "
+            "took the lock (placeholder or several views), {} redone under the lock (a split "
+            "Unmap ran alongside); this session {} split Unmaps put {} protected runs back on "
+            "their kept parts";
+        const u64 runs = g_split_protect_runs.load(std::memory_order_relaxed);
+        if (locked_count != 0 || redone_count != 0 || new_splits) {
+            LOG_INFO(HW_Memory, Line, fast_count, locked_count, redone_count, splits, runs);
+        } else {
+            LOG_DEBUG(HW_Memory, Line, fast_count, locked_count, redone_count, splits, runs);
         }
     }
 
@@ -384,29 +532,6 @@ public:
             }
         }
         return views;
-    }
-
-    struct BackingRun {
-        size_t virtual_offset;
-        size_t length;
-        size_t backing_offset;
-    };
-
-    /// Appends the mapped parts of [virtual_offset, virtual_offset + length) with the backing
-    /// offsets they map, looked up under one lock.
-    void FindBackingRuns(size_t virtual_offset, size_t length, std::vector<BackingRun>& runs) {
-        const size_t virtual_end = virtual_offset + length;
-        std::scoped_lock lock{placeholder_mutex};
-        auto [it, end] = placeholders.equal_range({virtual_offset, virtual_end});
-        for (; it != end; ++it) {
-            const auto host_pointer_it = placeholder_host_pointers.find(it->lower());
-            if (host_pointer_it == placeholder_host_pointers.end()) {
-                continue;
-            }
-            const size_t begin = (std::max)(it->lower(), virtual_offset);
-            const size_t run_end = (std::min)(it->upper(), virtual_end);
-            runs.push_back({begin, run_end - begin, host_pointer_it->second + begin - it->lower()});
-        }
     }
 
     /// Backing offset the view page at virtual_offset maps, or nullopt when it is not mapped.
@@ -490,6 +615,26 @@ private:
 
         const bool split_left = unmap_begin > placeholder_begin;
         const bool split_right = unmap_end < placeholder_end;
+        const bool splits = split_left || split_right;
+        if (splits) {
+            // Odd until the kept parts are mapped again and their protections restored: unlocked
+            // Protects redo (Protect).
+            split_unmap_seq.fetch_add(1, std::memory_order_seq_cst);
+            // The kept parts are mapped again read-write below (a view is mapped whole with one
+            // protection), which would wipe their write traps: the page table still says
+            // RasterizerCachedMemory, so CPU writes there were missed. Their protections are read
+            // here, while the old view is still mapped, and put back once they are mapped again.
+            // Read after the increment above: a locked Protect is ordered by the lock, and an
+            // unlocked one either changed the view before this read (so it is read here) or reads
+            // split_unmap_seq again after its call and is redone under the lock after this Unmap.
+            kept_protections.clear();
+            if (split_left) {
+                SaveKeptProtections(placeholder_begin, unmap_begin);
+            }
+            if (split_right) {
+                SaveKeptProtections(unmap_end, placeholder_end);
+            }
+        }
 
         if (!pfn_UnmapViewOfFile2(process, virtual_base + placeholder_begin,
                                   MEM_PRESERVE_PLACEHOLDER)) {
@@ -511,6 +656,13 @@ private:
                     placeholder_end - unmap_end);
         }
         // End panic region
+        if (splits) {
+            // After both parts are mapped again (the unmapped window stays as short as before),
+            // and before split_unmap_seq turns even, so an unlocked Protect that lands on a kept
+            // part meanwhile is redone after this restore and its newer flags win.
+            RestoreKeptProtections();
+            split_unmap_seq.fetch_add(1, std::memory_order_seq_cst);
+        }
 
         size_t coalesce_begin = unmap_begin;
         if (!split_left) {
@@ -539,6 +691,63 @@ private:
                              placeholder_end - unmap_end);
         }
         return true;
+    }
+
+    /// A run of pages of a kept part with a protection other than read-write (a write or read
+    /// trap), for a split Unmap (UnmapOnePlaceholder). Offsets from virtual_base.
+    struct KeptProtection {
+        size_t offset;
+        size_t length;
+        DWORD flags;
+    };
+
+    /// Adds the runs of [offset, end) (one mapped view) whose committed pages are not read-write
+    /// to kept_protections. Pages that are not committed (EDEN_NX2_SEC_RESERVE) have no
+    /// protection to keep and are left out, as are pages the query fails on (logged).
+    void SaveKeptProtections(size_t offset, size_t end) {
+        while (offset < end) {
+            MEMORY_BASIC_INFORMATION info{};
+            if (VirtualQuery(virtual_base + offset, &info, sizeof(info)) != sizeof(info)) {
+                LOG_CRITICAL(HW_Memory, "Split unmap: protection query at {:#x} failed, error {}",
+                             offset, GetLastError());
+                return;
+            }
+            const size_t region_end =
+                static_cast<size_t>(static_cast<u8*>(info.BaseAddress) - virtual_base) +
+                info.RegionSize;
+            if (region_end <= offset) {
+                return; // never: the region holds the queried page
+            }
+            const size_t run_end = (std::min)(region_end, end);
+            if (info.State == MEM_COMMIT && info.Protect != PAGE_READWRITE) {
+                kept_protections.push_back({offset, run_end - offset, info.Protect});
+            }
+            offset = run_end;
+        }
+    }
+
+    /// Puts kept_protections back on the kept parts, now mapped again read-write.
+    void RestoreKeptProtections() {
+        for (const KeptProtection& run : kept_protections) {
+            DWORD old_flags{};
+            if (!VirtualProtect(virtual_base + run.offset, run.length, run.flags, &old_flags)) {
+                LOG_CRITICAL(HW_Memory,
+                             "Split unmap: protection {:#x} of {:#x} bytes at {:#x} not restored, "
+                             "error {}",
+                             run.flags, run.length, run.offset, GetLastError());
+            }
+        }
+        if (!kept_protections.empty()) {
+            g_split_protect_runs.fetch_add(kept_protections.size(), std::memory_order_relaxed);
+            const u64 splits = g_split_protect_splits.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (splits <= 3) {
+                LOG_INFO(HW_Memory,
+                         "Split unmap: {} protected runs of the kept parts restored after the "
+                         "remap (split {} with protections this session)",
+                         kept_protections.size(), splits);
+            }
+        }
+        kept_protections.clear();
     }
 
     void MapView(size_t virtual_offset, size_t host_offset, size_t length) {
@@ -593,6 +802,12 @@ private:
     PFN_UnmapViewOfFile2 pfn_UnmapViewOfFile2{};
 
     std::mutex placeholder_mutex;                                 ///< Mutex for placeholders
+    /// Odd while UnmapOnePlaceholder splits a view (unmapped whole, kept parts mapped again);
+    /// bumped twice per split. Read by Protect's unlocked path (FRITCHII_PROTECT_UNLOCKED).
+    std::atomic<u64> split_unmap_seq{0};
+    /// A split Unmap's kept-part protections, between its unmap and its remap. Under
+    /// placeholder_mutex; kept to reuse its storage.
+    std::vector<KeptProtection> kept_protections;
     boost::icl::separate_interval_set<size_t> placeholders;       ///< Mapped placeholders
     ::Common::unordered_map<size_t, size_t> placeholder_host_pointers; ///< Placeholder backing offset
 };
@@ -1357,6 +1572,94 @@ std::pair<size_t, size_t> HostMemory::TrimZeroPages() const {
         }
     }
     std::sort(backing_pages.begin(), backing_pages.end());
+    // A run can span two views, which VirtualUnlock refuses as a whole: then page by page.
+    const auto unlock = [](uintptr_t begin, uintptr_t end) {
+        if (VirtualUnlock(reinterpret_cast<void*>(begin), end - begin) ||
+            GetLastError() == ERROR_NOT_LOCKED) {
+            return;
+        }
+        for (uintptr_t page = begin; page < end; page += PageAlignment) {
+            VirtualUnlock(reinterpret_cast<void*>(page), PageAlignment);
+        }
+    };
+    u64 unlock_us = 0;
+    // FRITCHII_ZERO_TRIM_CHUNK (live, read once per pass; helper CR, 2026-11-16): one VirtualUnlock
+    // over a long run holds the address space for the whole call, and a guest VirtualProtect that
+    // lands in it waits: the first big pass after an area load (~530 MiB trimmed, 88 s after
+    // boot) had runs of 30-46 ms and the GPU-cache write traps stalled as long (host protect
+    // longest 21.6 / 19.1 / 45.7 ms in the market, Castle Town and night market hitches of 62,
+    // 53 and 71 ms, b18-reg logs). With 1, a run goes in calls of at most 256 pages (1 MiB); with
+    // N >= 2, of N pages. The same pages leave the working set (the calls cover exactly the run),
+    // contents untouched: nothing for a verify mode to compare. The give-way check runs before
+    // every call, so a guest call waits for at most one chunk.
+    int chunk_mode = g_zero_trim_chunk.load(std::memory_order_relaxed);
+    if (chunk_mode < 0) {
+        const char* const value = std::getenv("FRITCHII_ZERO_TRIM_CHUNK");
+        int unset = -1;
+        g_zero_trim_chunk.compare_exchange_strong(
+            unset, value != nullptr ? (std::max)(0, std::atoi(value)) : 0,
+            std::memory_order_relaxed);
+        chunk_mode = g_zero_trim_chunk.load(std::memory_order_relaxed);
+    }
+    const uintptr_t chunk_bytes = chunk_mode <= 0   ? ~uintptr_t{0}
+                                  : chunk_mode == 1 ? uintptr_t{256} * PageAlignment
+                                                    : uintptr_t(chunk_mode) * PageAlignment;
+    phases.chunk_mode = (std::max)(0, chunk_mode);
+    g_guest_calls_in_unlock.store(0, std::memory_order_relaxed);
+    g_longest_guest_in_unlock_ns.store(0, std::memory_order_relaxed);
+    // Takes the pages in `pages` (sorted and deduplicated here) out of the working set, run by run.
+    const auto unlock_all = [&](std::vector<uintptr_t>& pages) {
+        const auto unlock_start = std::chrono::steady_clock::now();
+        std::sort(pages.begin(), pages.end());
+        pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+        g_zero_trim_unlocking.store(true, std::memory_order_relaxed);
+        for (size_t i = 0; i < pages.size();) {
+            size_t j = i + 1;
+            while (j < pages.size() && pages[j] == pages[j - 1] + PageAlignment) {
+                ++j;
+            }
+            const uintptr_t run_end = pages[j - 1] + PageAlignment;
+            u64 run_us = 0; // the run's calls, without the give-way waits (as before the chunks)
+            for (uintptr_t begin = pages[i]; begin < run_end;) {
+                const uintptr_t end =
+                    run_end - begin > chunk_bytes ? begin + chunk_bytes : run_end;
+                // Give way to a guest map/unmap/protect under way (they share the address space
+                // lock with VirtualUnlock): at most 20 ms per call, so a game that maps nonstop
+                // does not hold the pass.
+                if (g_guest_mapping_in_flight.load(std::memory_order_relaxed) > 0) {
+                    const auto give_way_start = std::chrono::steady_clock::now();
+                    while (g_guest_mapping_in_flight.load(std::memory_order_relaxed) > 0 &&
+                           std::chrono::steady_clock::now() - give_way_start <
+                               std::chrono::milliseconds{20}) {
+                        SwitchToThread();
+                    }
+                }
+                const auto call_start = std::chrono::steady_clock::now();
+                unlock(begin, end);
+                const u64 call_us = MicrosSince(call_start);
+                phases.longest_call_us = (std::max)(phases.longest_call_us, call_us);
+                run_us += call_us;
+                ++phases.unlock_calls;
+                begin = end;
+            }
+            phases.longest_unlock_us = (std::max)(phases.longest_unlock_us, run_us);
+            ++phases.unlock_runs;
+            i = j;
+        }
+        g_zero_trim_unlocking.store(false, std::memory_order_relaxed);
+        unlock_us += MicrosSince(unlock_start);
+    };
+    // FRITCHII_ZERO_TRIM_BATCH (boot, default 0; docs/fritchii/switches.md): the backing pages a
+    // pass reads for resident view pages leave the working set again every 4096 pages instead of
+    // at the end. Reading them maps a second address of a page already in RAM (no new memory),
+    // but until the end of the pass the working set counted each twice: the market's working set
+    // peaks (12.2, 14.1 and 14.6 GB, 2026-11-16) each fell inside a pass.
+    static const bool batch_touched = [] {
+        const char* const value = std::getenv("FRITCHII_ZERO_TRIM_BATCH");
+        return value != nullptr && value[0] == '1';
+    }();
+    constexpr size_t TouchedBatch = 4096;
+    std::vector<uintptr_t> touched;
     // Pages are only ever read through the backing, which stays mapped and writable: a view page
     // can be unmapped or protected by a guest thread meanwhile. Trimming keeps the contents, so a
     // write that lands after the check costs a soft fault and nothing else.
@@ -1368,70 +1671,119 @@ std::pair<size_t, size_t> HostMemory::TrimZeroPages() const {
             zero_bytes += PageAlignment;
         }
     }
-    // The views behind each run of resident view pages (2 MiB at most) are looked up under one
-    // lock, released before the pages are read: guest map, unmap and protect calls wait for one
-    // short lookup at most, and a pass over 5 GB takes the lock a few thousand times instead of
-    // about a million.
-    constexpr size_t MaxRunPages = 512;
-    std::sort(view_pages.begin(), view_pages.end());
-    std::vector<Impl::BackingRun> runs;
-    for (size_t i = 0; i < view_pages.size();) {
-        size_t j = i + 1;
-        while (j < view_pages.size() && j - i < MaxRunPages &&
-               view_pages[j] == view_pages[j - 1] + PageAlignment) {
-            ++j;
+    for (const uintptr_t page : view_pages) {
+        const auto offset = impl->BackingOffset(page - view_begin);
+        if (!offset || *offset >= backing_size) {
+            continue;
         }
-        runs.clear();
-        impl->FindBackingRuns(view_pages[i] - view_begin,
-                              view_pages[j - 1] + PageAlignment - view_pages[i], runs);
-        i = j;
-        for (const auto& run : runs) {
-            for (size_t offset = 0; offset < run.length; offset += PageAlignment) {
-                if (run.backing_offset + offset >= backing_size) {
-                    break;
-                }
-                const uintptr_t page = view_begin + run.virtual_offset + offset;
-                const uintptr_t backing_page = backing_begin + run.backing_offset + offset;
-                if (IsZeroPage(reinterpret_cast<const u8*>(backing_page))) {
-                    trim.push_back(page);
-                    zero_bytes += PageAlignment;
-                }
-                // Reading it put the backing page in the working set: take it out again.
-                if (!std::binary_search(backing_pages.begin(), backing_pages.end(),
-                                        backing_page)) {
-                    trim.push_back(backing_page);
-                }
+        const uintptr_t backing_page = backing_begin + *offset;
+        if (IsZeroPage(reinterpret_cast<const u8*>(backing_page))) {
+            trim.push_back(page);
+            zero_bytes += PageAlignment;
+        }
+        // Reading it put the backing page in the working set: take it out again.
+        if (!std::binary_search(backing_pages.begin(), backing_pages.end(), backing_page)) {
+            (batch_touched ? touched : trim).push_back(backing_page);
+            if (touched.size() >= TouchedBatch) {
+                unlock_all(touched);
+                touched.clear();
             }
         }
     }
-    std::sort(trim.begin(), trim.end());
-    trim.erase(std::unique(trim.begin(), trim.end()), trim.end());
-    phases.scan_us = MicrosSince(phase_start);
-    phase_start = std::chrono::steady_clock::now();
-    // A run can span two views, which VirtualUnlock refuses as a whole: then page by page.
-    const auto unlock = [](uintptr_t begin, uintptr_t end) {
-        if (VirtualUnlock(reinterpret_cast<void*>(begin), end - begin) ||
-            GetLastError() == ERROR_NOT_LOCKED) {
-            return;
-        }
-        for (uintptr_t page = begin; page < end; page += PageAlignment) {
-            VirtualUnlock(reinterpret_cast<void*>(page), PageAlignment);
-        }
-    };
-    for (size_t i = 0; i < trim.size();) {
-        size_t j = i + 1;
-        while (j < trim.size() && trim[j] == trim[j - 1] + PageAlignment) {
-            ++j;
-        }
-        const auto run_start = std::chrono::steady_clock::now();
-        unlock(trim[i], trim[j - 1] + PageAlignment);
-        phases.longest_unlock_us = (std::max)(phases.longest_unlock_us, MicrosSince(run_start));
-        ++phases.unlock_runs;
-        i = j;
+    if (!touched.empty()) {
+        unlock_all(touched);
     }
-    phases.unlock_us = MicrosSince(phase_start);
+    phases.scan_us = MicrosSince(phase_start) - unlock_us;
+    unlock_all(trim);
+    phases.unlock_us = unlock_us;
+    phases.guest_calls = g_guest_calls_in_unlock.load(std::memory_order_relaxed);
+    phases.longest_guest_us = g_longest_guest_in_unlock_ns.load(std::memory_order_relaxed) / 1000;
     g_zero_trim_phases = phases;
     return {(backing_pages.size() + view_pages.size()) * PageAlignment, zero_bytes};
+#elif defined(__linux__) || defined(__FreeBSD__)
+    if (backing_base == nullptr) {
+        return {0, 0};
+    }
+    ZeroTrimPhases phases{};
+    const auto phase_start = std::chrono::steady_clock::now();
+    size_t scanned_bytes = 0;
+    size_t zero_bytes = 0;
+    u64 unlock_us = 0;
+    u64 pause_us = 0;
+
+    // mincore first: only resident pages are read. Reading a page the guest never touched would
+    // allocate it in the memfd (and with no swap MADV_PAGEOUT can't give it back), and skipping
+    // them cuts a pass from seconds over the whole backing to the pages actually in RAM.
+    constexpr size_t ChunkBytes = size_t{64} << 20;
+    std::vector<unsigned char> resident(ChunkBytes / PageAlignment);
+    for (size_t chunk = 0; chunk + PageAlignment <= backing_size; chunk += ChunkBytes) {
+        const size_t chunk_end = (std::min)(chunk + ChunkBytes, backing_size);
+#ifdef __FreeBSD__
+        char* const residency = reinterpret_cast<char*>(resident.data());
+#else
+        unsigned char* const residency = resident.data();
+#endif
+        if (mincore(reinterpret_cast<void*>(backing_base + chunk), chunk_end - chunk,
+                    residency) != 0) {
+            continue;
+        }
+        const size_t scanned_before_chunk = scanned_bytes;
+        const auto is_resident = [&](size_t offset) {
+            return (resident[(offset - chunk) / PageAlignment] & 1) != 0;
+        };
+    for (size_t offset = chunk; offset + PageAlignment <= chunk_end;) {
+        if (!is_resident(offset)) {
+            offset += PageAlignment;
+            continue;
+        }
+        scanned_bytes += PageAlignment;
+        const u8* const page = backing_base + offset;
+        if (IsZeroPage(page)) {
+            size_t run_end = offset + PageAlignment;
+            while (run_end + PageAlignment <= chunk_end && is_resident(run_end) &&
+                   IsZeroPage(backing_base + run_end)) {
+                run_end += PageAlignment;
+                scanned_bytes += PageAlignment;
+            }
+            const size_t run_len = run_end - offset;
+            const auto call_start = std::chrono::steady_clock::now();
+            // Non-destructive only. The scan of a run takes seconds and guest threads keep
+            // writing meanwhile, so punching a hole (or MADV_DONTNEED/MADV_REMOVE) dropped
+            // their writes: function pointers read back as 0 and games jumped to 0x4 on Linux
+            // (ROG Ally / Bazzite, 2026-11-23). MADV_PAGEOUT only reclaims: a page written
+            // after the check keeps its data. Zero pages cost almost nothing in zram/swap.
+#if defined(__linux__) && defined(MADV_PAGEOUT)
+            if (madvise(reinterpret_cast<void*>(backing_base + offset), run_len, MADV_PAGEOUT) ==
+                0) {
+                zero_bytes += run_len;
+            }
+#else
+            zero_bytes += run_len;
+#endif
+            const u64 call_us = MicrosSince(call_start);
+            phases.longest_call_us = (std::max)(phases.longest_call_us, call_us);
+            phases.longest_unlock_us = (std::max)(phases.longest_unlock_us, call_us);
+            unlock_us += call_us;
+            ++phases.unlock_calls;
+            ++phases.unlock_runs;
+            offset = run_end;
+        } else {
+            offset += PageAlignment;
+        }
+    }
+        // Breathe between chunks (2.0.3): at ~4.5 GB resident the reads ran back to back for
+        // ~1 s and, on a handheld's shared memory, competed with the GPU in the hitch window.
+        // This runs on the low-priority ZeroTrim thread with no lock held, so only it waits.
+        if (scanned_bytes != scanned_before_chunk) {
+            const auto pause_start = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+            pause_us += MicrosSince(pause_start); // kept out of the page-read time
+        }
+    }
+    phases.scan_us = MicrosSince(phase_start) - unlock_us - pause_us;
+    phases.unlock_us = unlock_us;
+    g_zero_trim_phases = phases;
+    return {scanned_bytes, zero_bytes};
 #else
     return {0, 0};
 #endif
@@ -1596,4 +1948,3 @@ void HostMemory::EnableDirectMappedAddress() {
 }
 
 } // namespace Common
-

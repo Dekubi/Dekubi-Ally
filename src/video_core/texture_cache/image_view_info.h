@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -47,4 +46,3 @@ struct ImageViewInfo {
 static_assert(std::has_unique_object_representations_v<ImageViewInfo>);
 
 } // namespace VideoCommon
-

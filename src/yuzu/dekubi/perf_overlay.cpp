@@ -33,8 +33,9 @@ constexpr double GapFps = 10.0;
 // "low" is the lowest of the most recent samples (about half a minute).
 constexpr size_t LowSamples = 30;
 constexpr int Width = 272;
-constexpr int Height = 210;
-constexpr int RamRowTop = 66;
+constexpr int Height = 234;
+constexpr int LowsRowTop = 64;
+constexpr int RamRowTop = 90;
 constexpr int VramRowTop = RamRowTop + 26;
 // View > Frame Times: four rows under VRAM, the line moves down.
 constexpr int TimesRowTop = VramRowTop + 26;
@@ -169,6 +170,13 @@ void PerfOverlay::OnStats(const Core::PerfStatsResults& results) {
     if (!std::isnan(results.frametime)) {
         frametime_ms = results.frametime * 1000.0;
     }
+    if (!std::isnan(results.one_percent_low_fps) && results.one_percent_low_fps > 0.0) {
+        one_percent_low_fps = results.one_percent_low_fps;
+    }
+    if (!std::isnan(results.zero_point_one_percent_low_fps) &&
+        results.zero_point_one_percent_low_fps > 0.0) {
+        zero_point_one_low_fps = results.zero_point_one_percent_low_fps;
+    }
 #ifdef _WIN32
     constexpr double GiB = 1024.0 * 1024.0 * 1024.0;
     PROCESS_MEMORY_COUNTERS counters{};
@@ -223,6 +231,9 @@ void PerfOverlay::paintEvent(QPaintEvent*) {
         case Settings::FrameGenType::XessFg:
             type_name = QStringLiteral("XeSS-FG");
             break;
+        case Settings::FrameGenType::AnrFg:
+            type_name = QStringLiteral("ANR-FG");
+            break;
         default:
             type_name = QStringLiteral("FG");
             break;
@@ -255,6 +266,34 @@ void PerfOverlay::paintEvent(QPaintEvent*) {
     painter.setPen(Muted);
     painter.drawText(QRect(right - 140, Pad + 26, 140, 20), Qt::AlignRight | Qt::AlignVCenter,
                      low_text);
+
+    // Live rolling 1% Low and 0.1% Low FPS row.
+    {
+        const QColor Warn{0xf5, 0xb0, 0x4b};
+        const QString p1_val = one_percent_low_fps > 0.0
+                                   ? QString::number(std::lround(one_percent_low_fps))
+                                   : QStringLiteral("--");
+        const QString p01_val = zero_point_one_low_fps > 0.0
+                                    ? QString::number(std::lround(zero_point_one_low_fps))
+                                    : QStringLiteral("--");
+        painter.setFont(label);
+        painter.setPen(Muted);
+        painter.drawText(QRect(Pad, LowsRowTop, 64, 22), Qt::AlignLeft | Qt::AlignVCenter,
+                         tr("1% low"));
+        painter.setFont(value);
+        painter.setPen(one_percent_low_fps > 0.0 && one_percent_low_fps < 25.0 ? Warn : Accent);
+        painter.drawText(QRect(Pad + 54, LowsRowTop, 62, 22), Qt::AlignLeft | Qt::AlignVCenter,
+                         p1_val);
+
+        painter.setFont(label);
+        painter.setPen(Muted);
+        painter.drawText(QRect(right - 118, LowsRowTop, 68, 22), Qt::AlignRight | Qt::AlignVCenter,
+                         tr("0.1% low"));
+        painter.setFont(value);
+        painter.setPen(zero_point_one_low_fps > 0.0 && zero_point_one_low_fps < 15.0 ? Warn : Text);
+        painter.drawText(QRect(right - 46, LowsRowTop, 46, 22), Qt::AlignRight | Qt::AlignVCenter,
+                         p01_val);
+    }
 
     // RAM and VRAM: Dekubi's, then what is left. Amber when nearly out: RAM then pages, VRAM
     // spills into RAM, both show as stutter.

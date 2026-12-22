@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/behavior/behavior_info.h"
@@ -644,4 +643,3 @@ void PerformanceManagerImpl<PerformanceVersion::Version2, PerformanceFrameHeader
 }
 
 } // namespace AudioCore::Renderer
-

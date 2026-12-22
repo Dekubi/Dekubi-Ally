@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -31,6 +31,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QImageReader>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
@@ -38,9 +39,11 @@
 #include <QNetworkRequest>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QString>
 #include <QTimer>
+#include <QTreeView>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -259,7 +262,7 @@ std::optional<std::string> HttpGetUrl(const std::string& full_url, DetectionBudg
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);
-    request.setRawHeader("User-Agent", "Eden icon lookup");
+    request.setRawHeader("User-Agent", "Dekubi icon lookup");
     request.setRawHeader("Accept-Encoding", "identity");
 
     std::string body;
@@ -398,27 +401,33 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
     ui->tabWidget->addTab(LichiiUi::SettingsPage(cpu_tab.get()), tr("CPU"));
     ui->tabWidget->addTab(LichiiUi::SettingsPage(graphics_tab.get()), tr("Graphics"));
     ui->tabWidget->addTab(LichiiUi::SettingsPage(graphics_advanced_tab.get()), tr("Adv. Graphics"));
-    ui->tabWidget->addTab(LichiiUi::SettingsPage(graphics_extensions_tab.get()), tr("Ext. Graphics"));
+    ui->tabWidget->addTab(LichiiUi::SettingsPage(graphics_extensions_tab.get()), tr("Extras"));
     ui->tabWidget->addTab(LichiiUi::SettingsPage(audio_tab.get()), tr("Audio"));
-    ui->tabWidget->addTab(LichiiUi::SettingsPage(input_tab.get()), tr("Input Profiles"));
+    ui->tabWidget->addTab(LichiiUi::SettingsPage(input_tab.get()), tr("Controls"));
     ui->tabWidget->addTab(LichiiUi::SettingsPage(network_tab.get()), tr("Network"));
     ui->tabWidget->addTab(LichiiUi::SettingsPage(applets_tab.get()), tr("Applets"));
 
     setFocusPolicy(Qt::ClickFocus);
-    setWindowTitle(tr("Properties"));
-    if (LichiiUi::Enabled()) {
-        setWindowTitle(tr("Game Settings"));
-        ui->tabWidget->setTabText(ui->tabWidget->indexOf(graphics_advanced_tab.get()),
-                                  tr("Advanced Graphics"));
-        ui->tabWidget->setTabText(ui->tabWidget->indexOf(graphics_extensions_tab.get()),
-                                  tr("Graphics Extras"));
-        ui->tabWidget->setTabText(ui->tabWidget->indexOf(input_tab.get()), tr("Controls"));
-    }
+    setWindowTitle(tr("Game Settings"));
+    setMinimumSize(1040, 680);
+    resize(1100, 740);
+
+    ui->button_detect_icon->setMinimumHeight(44);
+    ui->button_upload_icon->setMinimumHeight(44);
 
     addons_tab->SetTitleId(title_id);
 
     scene = new QGraphicsScene(this);
     ui->icon_view->setScene(scene);
+    ui->icon_view->setFrameShape(QFrame::NoFrame);
+    ui->icon_view->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+
+    connect(ui->display_name, &QLineEdit::textEdited, this, [this] {
+        if (pending_nup_icon.empty()) {
+            UpdateIconPreview({});
+        }
+    });
+
     ui->button_detect_icon->setIcon(
         QIcon::fromTheme(QStringLiteral("edit-find"), QIcon::fromTheme(QStringLiteral("search"))));
     ui->button_upload_icon->setIcon(QIcon::fromTheme(
@@ -583,12 +592,14 @@ void ConfigurePerGame::LoadConfiguration() {
     nup_icon_modified = false;
     pending_nup_icon.clear();
 
+    bool icon_loaded = false;
     scene->clear();
     if (!is_nup_file && control.second != nullptr) {
         QPixmap map;
         const auto bytes = control.second->ReadAllBytes();
         if (map.loadFromData(bytes.data(), static_cast<u32>(bytes.size()))) {
             UpdateIconPreview(map);
+            icon_loaded = true;
         }
     } else if (loader != nullptr) {
         std::vector<u8> bytes;
@@ -596,8 +607,12 @@ void ConfigurePerGame::LoadConfiguration() {
             QPixmap map;
             if (map.loadFromData(bytes.data(), static_cast<u32>(bytes.size()))) {
                 UpdateIconPreview(map);
+                icon_loaded = true;
             }
         }
+    }
+    if (!icon_loaded) {
+        UpdateIconPreview({});
     }
 
     ui->display_filename->setText(QString::fromStdString(file->GetName()));
@@ -613,10 +628,15 @@ void ConfigurePerGame::LoadConfiguration() {
 
 void ConfigurePerGame::UpdateIconPreview(const QPixmap& map) {
     scene->clear();
-    if (map.isNull()) {
-        return;
+    QPixmap display_map = map;
+    if (display_map.isNull()) {
+        const QString title = ui->display_name->text().trimmed();
+        display_map = LichiiUi::GenerateStyledCover(title, title_id, 256, 256, 16);
     }
-    scene->addPixmap(map.scaled(ui->icon_view->width(), ui->icon_view->height(),
+    const int target_w = ui->icon_view->width() > 0 ? ui->icon_view->width() : 256;
+    const int target_h = ui->icon_view->height() > 0 ? ui->icon_view->height() : 256;
+    scene->setSceneRect(0, 0, target_w, target_h);
+    scene->addPixmap(display_map.scaled(target_w, target_h,
                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
 
@@ -916,6 +936,55 @@ bool ConfigurePerGame::SaveNupMetadata(bool show_error) {
     }
     UISettings::values.is_game_list_reload_pending.exchange(true);
     return true;
+}
+
+void ConfigurePerGame::keyPressEvent(QKeyEvent* event) {
+    const int key = event->key();
+
+    // Bumpers (LB / RB) switch tabs
+    if (key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+        if (ui->tabWidget->count() > 1) {
+            int idx = ui->tabWidget->currentIndex();
+            const int count = ui->tabWidget->count();
+            idx = (key == Qt::Key_PageDown) ? (idx + 1) % count : (idx - 1 + count) % count;
+            ui->tabWidget->setCurrentIndex(idx);
+            event->accept();
+            return;
+        }
+    }
+
+    // Escape (Gamepad [B]): close dialog
+    if (key == Qt::Key_Escape) {
+        reject();
+        event->accept();
+        return;
+    }
+
+    // Enter / Return (Gamepad [A]): toggle checkboxes or click focused button
+    if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
+        QWidget* focused = QApplication::focusWidget();
+        if (auto* btn = qobject_cast<QAbstractButton*>(focused)) {
+            btn->click();
+            event->accept();
+            return;
+        }
+        if (auto* tree = qobject_cast<QTreeView*>(focused)) {
+            const auto curr = tree->currentIndex();
+            if (curr.isValid()) {
+                if (auto* model = qobject_cast<QStandardItemModel*>(tree->model())) {
+                    if (auto* item = model->itemFromIndex(curr.siblingAtColumn(0))) {
+                        if (item->isCheckable()) {
+                            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+                            event->accept();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    QDialog::keyPressEvent(event);
 }
 
 

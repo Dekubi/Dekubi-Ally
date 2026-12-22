@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
@@ -91,7 +90,9 @@ void ComputePipeline::Configure() {
         buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
                                               desc.is_written, desc.indirect_offset,
 
-                                              desc.write_extent);
+                                              desc.write_extent,
+                                              Shader::StorageWriteExtraOf(info, ssbo_index),
+                                              Shader::StorageReadExtentOf(info, ssbo_index));
         ++ssbo_index;
     }
     texture_cache.SynchronizeDescriptors(true);
@@ -288,4 +289,3 @@ void ComputePipeline::WaitForBuild() {
 }
 
 } // namespace OpenGL
-

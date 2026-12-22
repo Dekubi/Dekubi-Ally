@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -18,7 +17,7 @@ namespace Service::AM::Frontend {
 
 enum class WebAppletVersion : u32_le {
     Version0 = 0x0,          // Only used by WifiWebAuthApplet
-    Version131072 = 0x20000, // 1.1.0 - 2.3.0
+    Version131072 = 0x20000, // 1.0.0 - 2.3.0
     Version196608 = 0x30000, // 3.0.0 - 4.1.0
     Version327680 = 0x50000, // 5.0.0 - 5.1.0
     Version393216 = 0x60000, // 6.0.0 - 7.0.1
@@ -179,4 +178,3 @@ static_assert(sizeof(WebCommonReturnValue) == 0x1010, "WebCommonReturnValue has 
 using WebArgInputTLVMap = ::Common::unordered_map<WebArgInputTLVType, std::vector<u8>>;
 
 } // namespace Service::AM::Frontend
-

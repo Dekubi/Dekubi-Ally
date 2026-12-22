@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/common_funcs.h"
@@ -26,7 +25,7 @@ IContentManagementInterface::IContentManagementInterface(Core::System& system_)
         {601, nullptr, "ListApplicationContentMetaStatus"},
         {605, nullptr, "ListApplicationContentMetaStatusWithRightsCheck"},
         {607, nullptr, "IsAnyApplicationRunning"},
-        {608, nullptr, "Unknown608"}, //21.1.0+
+        {608, nullptr, "Unknown608"}, //21.0.0+
     };
     // clang-format on
 
@@ -83,4 +82,3 @@ Result IContentManagementInterface::GetUnknown71(Out<u64> out_value_a, Out<u64> 
 }
 
 } // namespace Service::NS
-

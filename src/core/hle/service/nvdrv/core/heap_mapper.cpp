@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <mutex>
@@ -72,4 +71,3 @@ void HeapMapper::Unmap(VAddr start, size_t size) {
 }
 
 } // namespace Service::Nvidia::NvCore
-

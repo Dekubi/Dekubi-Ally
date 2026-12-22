@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -650,7 +649,7 @@ std::optional<NcaID> RegisteredCache::GetNcaIDFromMetadata(u64 title_id,
     if (type == ContentRecordType::Meta && meta_id.find(title_id) != meta_id.end())
         return meta_id.at(title_id);
 
-    const auto res1 = CheckMapForContentRecord(dekubi_meta, title_id, type);
+    const auto res1 = CheckMapForContentRecord(yuzu_meta, title_id, type);
     if (res1)
         return res1;
     return CheckMapForContentRecord(meta, title_id, type);
@@ -718,7 +717,7 @@ void RegisteredCache::ProcessFiles(const std::vector<NcaID>& ids) {
 }
 
 void RegisteredCache::AccumulateYuzuMeta() {
-    const auto meta_dir = dir->GetSubdirectory("dekubi_meta");
+    const auto meta_dir = dir->GetSubdirectory("yuzu_meta");
     if (meta_dir == nullptr) {
         return;
     }
@@ -729,7 +728,7 @@ void RegisteredCache::AccumulateYuzuMeta() {
         }
 
         CNMT cnmt(file);
-        dekubi_meta.insert_or_assign(cnmt.GetTitleID(), std::move(cnmt));
+        yuzu_meta.insert_or_assign(cnmt.GetTitleID(), std::move(cnmt));
     }
 }
 
@@ -765,9 +764,9 @@ std::optional<u32> RegisteredCache::GetEntryVersion(u64 title_id) const {
         return meta_iter->second.GetTitleVersion();
     }
 
-    const auto dekubi_meta_iter = dekubi_meta.find(title_id);
-    if (dekubi_meta_iter != dekubi_meta.cend()) {
-        return dekubi_meta_iter->second.GetTitleVersion();
+    const auto yuzu_meta_iter = yuzu_meta.find(title_id);
+    if (yuzu_meta_iter != yuzu_meta.cend()) {
+        return yuzu_meta_iter->second.GetTitleVersion();
     }
 
     return std::nullopt;
@@ -799,7 +798,7 @@ void RegisteredCache::IterateAllMetadata(
             }
         }
     }
-    for (const auto& kv : dekubi_meta) {
+    for (const auto& kv : yuzu_meta) {
         const auto& cnmt = kv.second;
         for (const auto& rec : cnmt.GetContentRecords()) {
             if (GetFileAtID(rec.nca_id) != nullptr && filter(cnmt, rec)) {
@@ -1041,9 +1040,9 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
                          deleted_html || deleted_legal);
     }
 
-    // If patch entries for any program exist in dekubi meta, remove them
+    // If patch entries for any program exist in yuzu meta, remove them
     for (u8 i = 0; i < 0x10; i++) {
-        const auto meta_dir = dir->CreateDirectoryRelative("dekubi_meta");
+        const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
         const auto filename = GetCNMTName(TitleType::Update, title_id + i);
         if (meta_dir->GetFile(filename)) {
             removed_data |= meta_dir->DeleteFile(filename);
@@ -1117,7 +1116,7 @@ InstallResult RegisteredCache::RawInstallNCA(const NCA& nca, const VfsCopyFuncti
 
 bool RegisteredCache::RawInstallYuzuMeta(const CNMT& cnmt) {
     // Reasoning behind this method can be found in the comment for InstallEntry, NCA overload.
-    const auto meta_dir = dir->CreateDirectoryRelative("dekubi_meta");
+    const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
     const auto filename = GetCNMTName(cnmt.GetType(), cnmt.GetTitleID());
     if (meta_dir->GetFile(filename) == nullptr) {
         auto out = meta_dir->CreateFile(filename);
@@ -1136,9 +1135,9 @@ bool RegisteredCache::RawInstallYuzuMeta(const CNMT& cnmt) {
         }
     }
     Refresh();
-    return std::find_if(dekubi_meta.begin(), dekubi_meta.end(), [&cnmt](const std::pair<u64, CNMT>& kv) {
+    return std::find_if(yuzu_meta.begin(), yuzu_meta.end(), [&cnmt](const std::pair<u64, CNMT>& kv) {
         return kv.second.GetType() == cnmt.GetType() && kv.second.GetTitleID() == cnmt.GetTitleID();
-    }) != dekubi_meta.end();
+    }) != yuzu_meta.end();
 }
 
 ContentProviderUnion::~ContentProviderUnion() = default;
@@ -1324,6 +1323,11 @@ void ManualContentProvider::ClearAllEntries() {
     multi_version_entries.clear();
 }
 
+void ManualContentProvider::SwapEntries(ManualContentProvider& other) noexcept {
+    entries.swap(other.entries);
+    multi_version_entries.swap(other.multi_version_entries);
+}
+
 void ManualContentProvider::Refresh() {}
 
 bool ManualContentProvider::HasEntry(u64 title_id, ContentRecordType type) const {
@@ -1468,7 +1472,7 @@ void ExternalContentProvider::ProcessNSP(const VirtualFile& file) {
         return;
     }
 
-    // Reject solid NCZ (.nsz without -B): Eden only supports block-compressed NCZ.
+    // Reject solid NCZ (.nsz without -B): Fritchii only supports block-compressed NCZ.
     if (!ContainerIsFullyBlockCompressed(nsp)) {
         LOG_DEBUG(Service_FS, "Skipping solid-compressed container: {}", file->GetName());
         return;
@@ -1577,4 +1581,3 @@ VirtualFile ExternalContentProvider::GetEntryForVersion(u64 title_id, ContentRec
 }
 
 } // namespace FileSys
-

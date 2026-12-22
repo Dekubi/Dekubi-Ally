@@ -33,18 +33,18 @@ std::filesystem::path XessDirectory() {
 
 bool HasXessLibraries(bool& has_sr, bool& has_fg) {
     const std::filesystem::path user_dir = XessDirectory();
+    std::error_code ec;
+    has_sr = std::filesystem::exists(user_dir / "libxess.dll", ec);
+    has_fg = std::filesystem::exists(user_dir / "libxess_fg.dll", ec);
+#ifdef _WIN32
+    // XeSS ships as Windows DLLs only; they may also sit next to dekubi.exe (or in its xess\).
     const std::filesystem::path exe_dir = Common::FS::GetExeDirectory();
     const std::filesystem::path exe_xess = exe_dir / "xess";
-
-    std::error_code ec;
-    has_sr = std::filesystem::exists(user_dir / "libxess.dll", ec) ||
-             std::filesystem::exists(exe_xess / "libxess.dll", ec) ||
+    has_sr = has_sr || std::filesystem::exists(exe_xess / "libxess.dll", ec) ||
              std::filesystem::exists(exe_dir / "libxess.dll", ec);
-
-    has_fg = std::filesystem::exists(user_dir / "libxess_fg.dll", ec) ||
-             std::filesystem::exists(exe_xess / "libxess_fg.dll", ec) ||
+    has_fg = has_fg || std::filesystem::exists(exe_xess / "libxess_fg.dll", ec) ||
              std::filesystem::exists(exe_dir / "libxess_fg.dll", ec);
-
+#endif
     return has_sr;
 }
 

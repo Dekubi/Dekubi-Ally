@@ -198,10 +198,10 @@ if (CXX_CLANG_CL)
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-c++98-compat>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-c99-compat>
         $<$<COMPILE_LANGUAGE:C,CXX>:/EHsc>)
-    # REQUIRED CPU features IN Windows-amd64
+    # REQUIRED CPU features IN Windows-amd64 (x86-64-v3: AVX2 + FMA + BMI2 + F16C + SSE4.2)
     if (ARCHITECTURE_x86_64)
         add_compile_options(
-            $<$<COMPILE_LANGUAGE:C,CXX>:-msse4.1>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-march=x86-64-v3>
             $<$<COMPILE_LANGUAGE:C,CXX>:-mcx16>
         )
     endif()
@@ -348,7 +348,7 @@ if (CXX_GCC OR CXX_CLANG)
         # See https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html
         # Generic supports Pentium Pro instruction set and above
         # TODO: if a value is unknown, pass that as march and mtune
-        set(YUZU_BUILD_PRESET "custom" CACHE STRING "Build preset to use. One of: custom, generic, v3, zen2, zen4, native")
+        set(YUZU_BUILD_PRESET "v3" CACHE STRING "Build preset to use. One of: custom, generic, v3, handheld, zen2, zen4, native")
 
         if (${YUZU_BUILD_PRESET} STREQUAL "generic")
             set(march x86-64)
@@ -356,6 +356,11 @@ if (CXX_GCC OR CXX_CLANG)
         elseif (${YUZU_BUILD_PRESET} STREQUAL "v3")
             set(march x86-64-v3)
             set(mtune generic)
+        elseif (${YUZU_BUILD_PRESET} STREQUAL "handheld")
+            # Dekubi's Linux release: runs on every target (Steam Deck Zen 2, ROG Ally / Legion Go
+            # Zen 4, MSI Claw, AVX2 PCs) and is tuned for the AMD handhelds in between.
+            set(march x86-64-v3)
+            set(mtune znver3)
         elseif (${YUZU_BUILD_PRESET} STREQUAL "zen2")
             set(march znver2)
             set(mtune znver2)

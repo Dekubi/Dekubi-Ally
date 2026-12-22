@@ -29,15 +29,27 @@ std::filesystem::path Folder() {
     return Common::FS::GetEdenPath(Common::FS::EdenPath::FidelityFxDir);
 }
 
+bool HasCustomFsr4Vk() {
+#ifdef _WIN32
+    std::error_code ec;
+    const auto custom_dll = Folder() / "amd_fidelityfx_upscaler_vk.dll";
+    return std::filesystem::is_regular_file(custom_dll, ec) && !ec;
+#else
+    return false;
+#endif
+}
+
 bool FilesPresent() {
     const std::filesystem::path folder = Folder();
     std::error_code ec;
+    bool pinned_ok = true;
     for (const File& file : FILES) {
         if (std::filesystem::file_size(folder / file.name, ec) != file.size || ec) {
-            return false;
+            pinned_ok = false;
+            break;
         }
     }
-    return true;
+    return pinned_ok || HasCustomFsr4Vk();
 }
 
 #ifdef _WIN32
@@ -173,15 +185,19 @@ std::shared_ptr<const Api> Acquire() {
     if (auto existing = current.lock()) {
         return existing;
     }
-    if (!FilesVerified()) {
+    const bool pinned_ok = FilesVerified();
+    const bool custom_ok = !pinned_ok && HasCustomFsr4Vk();
+    if (!pinned_ok && !custom_ok) {
         return nullptr;
     }
-    // The loader finds the upscaler next to itself.
-    const std::wstring loader = (Folder() / FILES[0].name).wstring();
+    // Load the official AMD loader if verified, otherwise load the custom FSR4VK INT8 DLL directly.
+    const std::filesystem::path dll_path =
+        pinned_ok ? (Folder() / FILES[0].name) : (Folder() / "amd_fidelityfx_upscaler_vk.dll");
+    const std::wstring loader = dll_path.wstring();
     const HMODULE module = LoadLibraryExW(loader.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!module) {
-        LOG_WARNING(Render_Vulkan, "AMD FSR 4: the FidelityFX loader doesn't load (error {})",
-                    GetLastError());
+        LOG_WARNING(Render_Vulkan, "AMD FSR 4: failed to load {} (error {})",
+                    Common::FS::PathToUTF8String(dll_path), GetLastError());
         return nullptr;
     }
     auto loaded = std::make_unique<Loaded>();
@@ -194,13 +210,32 @@ std::shared_ptr<const Api> Acquire() {
     loaded->dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(module, "ffxDispatch"));
     if (!loaded->create_context || !loaded->destroy_context || !loaded->query ||
         !loaded->dispatch) {
-        LOG_WARNING(Render_Vulkan, "AMD FSR 4: the FidelityFX loader lacks its exports");
+        LOG_WARNING(Render_Vulkan, "AMD FSR 4: {} lacks FFX API exports",
+                    Common::FS::PathToUTF8String(dll_path));
         FreeLibrary(module);
         return nullptr;
     }
-    LOG_INFO(Render_Vulkan, "AMD FSR 4: FidelityFX SDK {} runtime loaded", SDK_VERSION);
+    if (custom_ok) {
+        LOG_INFO(Render_Vulkan, "AMD FSR 4: Custom FSR4VK INT8 runtime loaded from {}",
+                 Common::FS::PathToUTF8String(dll_path));
+    } else {
+        LOG_INFO(Render_Vulkan, "AMD FSR 4: FidelityFX SDK {} runtime loaded", SDK_VERSION);
+    }
+    // The upscaler the loader brought in goes with it, so the next game loads both afresh with
+    // its own device (CheezyEmu found a kept AMD DLL holding the stopped game's device). Holders
+    // destroy their contexts first. The deleter takes the lock: release happens outside it.
     std::shared_ptr<const Loaded> shared{loaded.release(), [](const Loaded* l) {
+                                             std::scoped_lock unload_lock{mutex};
                                              FreeLibrary(l->module);
+                                             for (int i = 0; i < 8; ++i) {
+                                                 const HMODULE upscaler = GetModuleHandleW(
+                                                     L"amd_fidelityfx_upscaler_vk.dll");
+                                                 if (!upscaler || !FreeLibrary(upscaler)) {
+                                                     break;
+                                                 }
+                                             }
+                                             LOG_INFO(Render_Vulkan,
+                                                      "AMD FSR 4: FidelityFX runtime unloaded");
                                              delete l;
                                          }};
     current = shared;

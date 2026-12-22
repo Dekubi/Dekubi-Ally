@@ -51,6 +51,8 @@ private:
     std::deque<double> fps_samples; ///< NaN marks a gap (freeze, loading)
     double fps = 0;
     double frametime_ms = 0;
+    double one_percent_low_fps = 0;
+    double zero_point_one_low_fps = 0;
     double ram_used_gb = -1;  ///< Dekubi's working set (-1: unknown on this OS)
     double ram_free_gb = -1;  ///< RAM the PC has free
     double vram_used_gb = -1; ///< Dekubi's video memory on its GPU (-1: unknown)

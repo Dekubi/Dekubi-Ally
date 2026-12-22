@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/cmif_serialization.h"
@@ -35,10 +34,10 @@ IOlscServiceForSystemService::IOlscServiceForSystemService(Core::System& system_
         {203, nullptr, "RequestUpdateDataTransferPolicyCacheAsync"},
         {204, nullptr, "ClearDataTransferPolicyCache"},
         {205, nullptr, "RequestGetDataTransferPolicyAsync"},
-        {206, nullptr, "Unknown206"}, //21.1.0+
+        {206, nullptr, "Unknown206"}, //21.0.0+
         {300, nullptr, "GetUserSaveDataProperty"},
         {301, nullptr, "SetUserSaveDataProperty"},
-        {302, nullptr, "Unknown302"}, //21.1.0+
+        {302, nullptr, "Unknown302"}, //21.0.0+
         {400, nullptr, "CleanupSaveDataBackupContextForSpecificApplications"},
         {900, nullptr, "DeleteAllTransferTask"},
         {902, nullptr, "DeleteAllSeriesInfo"},
@@ -142,4 +141,3 @@ Result IOlscServiceForSystemService::GetOlscServiceForSystemService(
 }
 
 } // namespace Service::OLSC
-

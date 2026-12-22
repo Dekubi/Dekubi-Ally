@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
@@ -156,8 +155,8 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {310, C<&IHidServer::ResetSevenSixAxisSensorTimestamp>, "ResetSevenSixAxisSensorTimestamp"},
         {311, &IHidServer::StubReplyZeroed, "Unknown311"},
         {312, &IHidServer::StubReplyZeroed, "Unknown312"},
-        {320, &IHidServer::StubReplyZeroed, "EnableNpadImu"}, //21.1.0+
-        {321, &IHidServer::StubReplyZeroed, "DisableNpadImu"}, //21.1.0+
+        {320, &IHidServer::StubReplyZeroed, "EnableNpadImu"}, //21.0.0+
+        {321, &IHidServer::StubReplyZeroed, "DisableNpadImu"}, //21.0.0+
         {322, &IHidServer::StubReplyZeroed, "Unknown322"},
         {323, &IHidServer::StubReplyZeroed, "Unknown323"},
         {324, &IHidServer::StubReplyZeroed, "Unknown324"},
@@ -251,10 +250,10 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {3009, &IHidServer::StubReplyZeroed, "GetFullKeyKeyboardMap"},
         {3010, &IHidServer::StubReplyZeroed, "SetFullKeyKeyboardMap"},
         {3011, &IHidServer::StubReplyZeroed, "ResetFullKeyKeyboardMap"},
-        {3012, &IHidServer::StubReplyZeroed, "GetDebugPadGenericPadMap"}, //21.1.0+
-        {3013, &IHidServer::StubReplyZeroed, "SetDebugPadGenericPadMap"}, //21.1.0+
-        {3014, &IHidServer::StubReplyZeroed, "GetDebugPadKeyboardMap"}, //21.1.0+
-        {3015, &IHidServer::StubReplyZeroed, "SetDebugPadKeyboardMap"}, //21.1.0+
+        {3012, &IHidServer::StubReplyZeroed, "GetDebugPadGenericPadMap"}, //21.0.0+
+        {3013, &IHidServer::StubReplyZeroed, "SetDebugPadGenericPadMap"}, //21.0.0+
+        {3014, &IHidServer::StubReplyZeroed, "GetDebugPadKeyboardMap"}, //21.0.0+
+        {3015, &IHidServer::StubReplyZeroed, "SetDebugPadKeyboardMap"}, //21.0.0+
         {3110, &IHidServer::StubReplyZeroed, "Unknown3110"},
         {3111, &IHidServer::StubReplyZeroed, "Unknown3111"},
         {3112, &IHidServer::StubReplyZeroed, "Unknown3112"},
@@ -280,7 +279,7 @@ IHidServer::IHidServer(Core::System& system_, std::shared_ptr<ResourceManager> r
         {3147, &IHidServer::StubReplyZeroed, "Unknown3147"},
         {3148, &IHidServer::StubReplyZeroed, "Unknown3148"},
         {3149, &IHidServer::StubReplyZeroed, "Unknown3149"},
-        {3150, C<&IHidServer::SetMouseLibraryVersion>, "SetMouseLibraryVersion"}, //21.1.0+
+        {3150, C<&IHidServer::SetMouseLibraryVersion>, "SetMouseLibraryVersion"}, //21.0.0+
         {5000, &IHidServer::StubReplyZeroed, "Unknown5000"},
         // What? -- {12010, nullptr, "SetButtonConfigLeft"},
     };
@@ -1559,4 +1558,3 @@ std::shared_ptr<ResourceManager> IHidServer::GetResourceManager() {
 }
 
 } // namespace Service::HID
-

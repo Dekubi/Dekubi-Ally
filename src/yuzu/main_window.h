@@ -403,6 +403,9 @@ private slots:
     void OnToggleGraphicsAPI();
     void OnToggleDockedMode();
     void OnToggleOotFrameRate();
+    void SetFrameRateMode(int mode);
+    int CurrentFrameRateMode() const;
+    void CheckBatterySaver();
     void OnToggleGpuAccuracy();
     void OnToggleAdaptingFilter();
     void OnConfigurePerGame();
@@ -600,6 +603,8 @@ private:
     QWidget* volume_popup = nullptr;
     QSlider* volume_slider = nullptr;
     QTimer status_bar_update_timer;
+    QTimer battery_saver_timer;
+    int battery_saved_mode{-1}; ///< the mode before the battery saver switched to 30 FPS; -1 none
 
     // Stores what suffix to add to the FPS counter, e.g. Unlocked.
     QString m_fpsSuffix{};
@@ -614,6 +619,9 @@ private:
     bool close_pending = false;
     // The path to the game currently running
     QString current_game_path;
+    u64 current_program_id = 0;
+    // The running game's name, for the shared log (3.0.1).
+    QString current_game_name;
     // Whether a user was set on the command line (skips UserSelector if it's forced to show up)
     bool user_flag_cmd_line = false;
 

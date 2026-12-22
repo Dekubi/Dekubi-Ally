@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -44,4 +43,3 @@ std::string GetParentDirectory(const std::string& filepath);
 std::string GetFilename(const std::string& filepath);
 
 } // namespace Common::FS::Android
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -115,4 +114,3 @@ public:
 
 } // namespace ADSP::AudioRenderer
 } // namespace AudioCore
-

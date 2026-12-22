@@ -1,6 +1,3 @@
-﻿#ifdef _MSC_VER
-#pragma warning(disable: 4456 4457 4458 4459)
-#endif
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -490,4 +487,3 @@ void Nx2VideoDecoder::RenderUnguarded(const Nx2Picture& picture, Nx2PictureForma
 }
 
 } // namespace Tegra::Host1x
-

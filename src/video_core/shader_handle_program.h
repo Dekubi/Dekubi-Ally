@@ -125,6 +125,8 @@ void EvaluateTextureHandles(const Shader::Info& info, u32 program, Memory& gpu_m
 class HandleTableNotes {
 public:
     [[nodiscard]] static bool Wanted() noexcept {
+        // Read on first use, not at static initialization: nx2_switches.txt is applied after it.
+        static const bool enabled{std::getenv("EDEN_NX2_HANDLE_TABLE_NOTES") != nullptr};
         return enabled && lines.load(std::memory_order_relaxed) < MAX_LINES;
     }
 
@@ -161,7 +163,6 @@ public:
 
 private:
     static constexpr int MAX_LINES = 64;
-    inline static const bool enabled{std::getenv("EDEN_NX2_HANDLE_TABLE_NOTES") != nullptr};
     inline static std::atomic<int> lines{};
     inline static std::mutex mutex;
     inline static std::unordered_map<u64, std::vector<u32>> seen;
@@ -176,7 +177,17 @@ private:
 template <typename Descriptor>
 [[nodiscard]] bool HandleIsStoragePointer(const Shader::Info& info, const Descriptor& desc,
                                           u32 index) {
-    if (desc.handle_program != ~0U || desc.has_secondary) {
+    if (desc.handle_program != ~0U) {
+        return false;
+    }
+    if constexpr (requires { desc.handle_is_pointer_word; }) {
+        // The translation saw the word dereferenced, also when no storage buffer binds it (a
+        // capture that saw the pointer null)
+        if (desc.handle_is_pointer_word) {
+            return true;
+        }
+    }
+    if (desc.has_secondary) {
         return false;
     }
     const u32 offset = desc.cbuf_offset + (index << desc.size_shift);

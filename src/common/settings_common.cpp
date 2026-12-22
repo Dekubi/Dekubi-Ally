@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <functional>
@@ -59,4 +58,3 @@ Linkage::Linkage(u32 initial_count) : count{initial_count} {}
 Linkage::~Linkage() = default;
 
 } // namespace Settings
-

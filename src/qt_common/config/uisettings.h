@@ -98,6 +98,8 @@ struct Values {
 
     Setting<bool> single_window_mode{linkage, true, "singleWindowMode", Category::Ui};
     Setting<bool> fullscreen{linkage, false, "fullscreen", Category::Ui};
+    /// Dekubi 2.0.7: the Settings window opens full screen (its Full screen button / F11).
+    Setting<bool> settings_fullscreen{linkage, false, "settingsFullscreen", Category::Ui};
     Setting<bool> show_filter_bar{linkage, true, "showFilterBar", Category::Ui};
     Setting<bool> show_status_bar{linkage, true, "showStatusBar", Category::Ui};
 
@@ -150,6 +152,19 @@ struct Values {
                                                  Category::Ui};
     // Whether the 8 GB virtual memory notice has been shown (dekubi/main_window_dekubi.cpp).
     Setting<bool> pagefile_notice_shown{linkage, false, "pagefile_notice_shown", Category::Ui};
+    Setting<bool> hardware_recommendation_shown{linkage, false, "hardware_recommendation_shown", Category::Ui};
+    // OoT log sharing: off unless the player agreed (asked once, dekubi/main_window_dekubi.cpp).
+    Setting<bool> share_logs{linkage, false, "share_logs", Category::Ui};
+    Setting<bool> share_logs_asked{linkage, false, "share_logs_asked", Category::Ui};
+    // 3.0.1: logs of every game, not only OoT. Asked once more (also of those who said yes for
+    // OoT); until then an earlier yes still covers OoT only.
+    Setting<bool> share_logs_all_asked{linkage, false, "share_logs_all_asked", Category::Ui};
+    // 3.0.2: the yes was given to a question that says an anonymous summary (game, GPU, FPS)
+    // may appear on dekubi.github.io; only then does the relay publish one (dekubi_public=1).
+    Setting<bool> share_logs_public{linkage, false, "share_logs_public", Category::Ui};
+    // The bundled OoT Low Resolution mods were installed once (dekubi/main_window_dekubi.cpp).
+    Setting<bool> oot_lowres_mods_installed{linkage, false, "oot_lowres_mods_installed",
+                                            Category::Ui};
 
     // Linux/MinGW may support (requires libdl support)
     SwitchableSetting<bool> enable_gamemode{linkage,

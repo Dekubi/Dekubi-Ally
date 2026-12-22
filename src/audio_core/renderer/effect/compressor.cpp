@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/effect/compressor.h"
@@ -38,4 +37,3 @@ CpuAddr CompressorInfo::GetWorkbuffer(s32 index) {
 }
 
 } // namespace AudioCore::Renderer
-

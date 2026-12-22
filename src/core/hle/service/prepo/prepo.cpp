@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/hex_util.h"
@@ -168,7 +167,7 @@ private:
         rb.Push(ResultSuccess);
     }
 
-    // (21.1.0+) buffers: [0x9 (X), 0x5 (A)], inbytes: 0x10
+    // (21.0.0+) buffers: [0x9 (X), 0x5 (A)], inbytes: 0x10
     void SaveSystemReport(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const auto field0 = rp.PopRaw<u64>();
@@ -188,11 +187,11 @@ private:
         rb.Push(ResultSuccess);
     }
 
-    // (21.1.0+) buffers: [0x9 (X), 0x5 (A)], inbytes: 0x20
+    // (21.0.0+) buffers: [0x9 (X), 0x5 (A)], inbytes: 0x20
     void SaveSystemReportWithUser(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
 
-        // 21.1.0+: field0 (u64), user_id (u128), title_id (u64)
+        // 21.0.0+: field0 (u64), user_id (u128), title_id (u64)
         const auto field0 = rp.PopRaw<u64>();
         const auto user_id = rp.PopRaw<u128>();
         const auto title_id = rp.PopRaw<u64>();
@@ -233,4 +232,3 @@ void LoopProcess(Core::System& system) {
 }
 
 } // namespace Service::PlayReport
-

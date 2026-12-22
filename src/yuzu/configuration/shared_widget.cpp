@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "yuzu/configuration/shared_widget.h"
@@ -132,7 +132,10 @@ QWidget* Widget::CreateCheckBox(Settings::BasicSetting* bool_setting, const QStr
 QWidget* Widget::CreateCombobox(std::function<std::string()>& serializer,
                                 std::function<void()>& restore_func,
                                 const std::function<void()>& touch) {
-    const auto type = setting.EnumIndex();
+    // Enums share one item list per enum type. An integer setting shown as a list has its own,
+    // keyed by its id (EnumIndex() is the same for every integer setting).
+    const auto type = setting.IsEnum() ? setting.EnumIndex()
+                                       : ConfigurationShared::IntegerListKey(setting.Id());
 
     combobox = new QComboBox(this);
     combobox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -162,7 +165,14 @@ QWidget* Widget::CreateCombobox(std::function<std::string()>& serializer,
     };
 
     const u32 setting_value = std::strtoul(setting.ToString().c_str(), nullptr, 0);
-    combobox->setCurrentIndex(find_index(setting_value));
+    int current = find_index(setting_value);
+    if (current < 0 && !setting.IsEnum()) {
+        // An integer list's saved value that the list doesn't offer (e.g. an output height set
+        // elsewhere): keep it as its own item, or saving would turn it into the first item.
+        combobox->addItem(QString::number(setting_value), setting_value);
+        current = combobox->count() - 1;
+    }
+    combobox->setCurrentIndex(current);
 
     serializer = [this]() {
         return std::to_string(combobox->currentData().toUInt());

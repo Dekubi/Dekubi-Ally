@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -79,4 +78,3 @@ VkSamplerReductionMode SamplerReduction(Tegra::Texture::SamplerReduction reducti
 VkSampleCountFlagBits MsaaMode(Tegra::Texture::MsaaMode msaa_mode);
 
 } // namespace Vulkan::MaxwellToVK
-

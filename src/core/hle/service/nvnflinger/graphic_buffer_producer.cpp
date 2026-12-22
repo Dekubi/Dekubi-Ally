@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-FileCopyrightText: Copyright 2010 The Android Open Source Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Parts of this implementation were based on:
@@ -19,4 +18,3 @@ QueueBufferInput::QueueBufferInput(InputParcel& parcel) {
 QueueBufferOutput::QueueBufferOutput() = default;
 
 } // namespace Service::android
-

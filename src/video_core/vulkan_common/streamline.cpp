@@ -344,18 +344,24 @@ std::vector<DlssModelEntry> GetAvailableDlssModels() {
             const auto& path = entry.path();
             if (entry.is_directory(ec)) {
                 const auto target = path / MODEL;
+                const auto nr_target = path / L"nvngx_dlssnr.dll";
                 const bool has_dll = std::filesystem::is_regular_file(target, ec);
-                const std::string ver = has_dll ? VersionText(target) : std::string{};
+                const bool has_nr_dll = std::filesystem::is_regular_file(nr_target, ec);
+                const std::string ver = has_dll ? VersionText(target)
+                                                : (has_nr_dll ? VersionText(nr_target) : std::string{});
                 const std::string stem = Common::FS::PathToUTF8String(path.filename());
-                const std::string display_stem = stem == "DLSS 5" ? "DLSS 5 (Experimental)" : stem;
+                const std::string display_stem =
+                    stem == "DLSS 5" ? (has_nr_dll ? "DLSS 5 Neural Rendering" : "DLSS 5 (Experimental)")
+                                     : stem;
+                const bool ready = has_dll || has_nr_dll;
                 models.push_back({
                     .id = stem,
-                    .name = has_dll
+                    .name = ready
                                 ? (ver.empty() ? display_stem : fmt::format("{} ({})", display_stem, ver))
-                                : fmt::format("{} (empty - drop nvngx_dlss.dll here)", display_stem),
+                                : fmt::format("{} (drop nvngx_dlss.dll / nvngx_dlssnr.dll here)", display_stem),
                     .version = ver,
                     .path = path,
-                    .ready = has_dll,
+                    .ready = ready,
                 });
             } else if (entry.is_regular_file(ec) && path.extension() == L".dll") {
                 const std::string ver = VersionText(path);

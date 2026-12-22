@@ -31,6 +31,7 @@ struct Dekubi_HighRes_Process_Boost {
 #endif
 
 #include <boost/algorithm/string/split.hpp>
+#include "common/device_power_state.h"
 #include "common/fs/path_util.h"
 #include "common/game_presets.h"
 #include "common/shutdown_progress.h"
@@ -90,6 +91,8 @@ struct Dekubi_HighRes_Process_Boost {
 #include "util/export_log.h"
 #include "yuzu/dekubi/dekubi_ui.h"
 #include "yuzu/dekubi/perf_overlay.h"
+#include "yuzu/dekubi/home.h"
+#include "yuzu/dekubi/scskiller.h"
 #include "util/overlay_dialog.h"
 
 #include "multiplayer/state.h"
@@ -1367,14 +1370,40 @@ void MainWindow::InitializeWidgets() {
             });
     statusBar()->insertPermanentWidget(0, gpu_accuracy_button);
 
-    // Ocarina of Time frame rate: one click switches 60 / 30 FPS, at once (also in game).
+    // Ocarina of Time frame rate: 30 FPS / 60 FPS / UNCAPPED options.
     oot_fps_button = new QPushButton();
     oot_fps_button->setObjectName(QStringLiteral("OotFpsStatusBarButton"));
     oot_fps_button->setCheckable(true);
     oot_fps_button->setFocusPolicy(Qt::NoFocus);
-    oot_fps_button->setToolTip(tr("Ocarina of Time frame rate. Click to switch between 60 FPS and "
-                                  "30 FPS (lower-end PCs); it takes effect at once."));
+    oot_fps_button->setToolTip(tr("Frame Rate: Click to cycle 30 FPS -> 60 FPS -> UNCAPPED, or right-click for dedicated options."));
     connect(oot_fps_button, &QPushButton::clicked, this, &MainWindow::OnToggleOotFrameRate);
+    oot_fps_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(oot_fps_button, &QPushButton::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QMenu menu(this);
+        const bool fps30 = Settings::values.oot_30fps.GetValue();
+        const bool high_refresh = Settings::values.oot_high_refresh.GetValue();
+
+        auto* act_30 = menu.addAction(tr("30 FPS (Battery Saver)"));
+        act_30->setCheckable(true);
+        act_30->setChecked(fps30);
+
+        auto* act_60 = menu.addAction(tr("60 FPS (Smooth Standard)"));
+        act_60->setCheckable(true);
+        act_60->setChecked(!fps30 && !high_refresh);
+
+        auto* act_uncapped = menu.addAction(tr("Uncapped (Max Performance / 120Hz-144Hz)"));
+        act_uncapped->setCheckable(true);
+        act_uncapped->setChecked(!fps30 && high_refresh);
+
+        QAction* chosen = menu.exec(oot_fps_button->mapToGlobal(pos));
+        if (chosen == act_30) {
+            SetFrameRateMode(0);
+        } else if (chosen == act_60) {
+            SetFrameRateMode(1);
+        } else if (chosen == act_uncapped) {
+            SetFrameRateMode(2);
+        }
+    });
     UpdateOotFpsButton();
     statusBar()->insertPermanentWidget(0, oot_fps_button);
 
@@ -1704,6 +1733,8 @@ void MainWindow::ConnectWidgetEvents() {
     connect(this, &MainWindow::EmulationStopping, this, &MainWindow::SoftwareKeyboardExit);
 
     connect(&status_bar_update_timer, &QTimer::timeout, this, &MainWindow::UpdateStatusBar);
+    connect(&battery_saver_timer, &QTimer::timeout, this, &MainWindow::CheckBatterySaver);
+    battery_saver_timer.start(10000);
 
     connect(this, &MainWindow::UpdateThemedIcons, multiplayer_state,
             &MultiplayerState::UpdateThemedIcons);
@@ -2168,6 +2199,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
     boot_in_progress = true;
+    if (dekubi_home) {
+        dekubi_home->OnEmulationStarting();
+    }
     game_list->SetScanEnabled(false);
     QElapsedTimer boot_timer;
     boot_timer.start();
@@ -2292,6 +2326,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         }
     }
 
+    // Automatically run SCSKiller pre-launch checks (driver stamp, NVIDIA cache unlock, fast-path prep).
+    LichiiUi::RunScsKillerOnGameLaunch();
+
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params)) {
@@ -2396,6 +2433,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     LOG_INFO(Frontend, "Booting game: {:016X} | {} | {}", title_id, title_name, title_version);
     const auto gpu_vendor = QtCommon::system->GPU().Renderer().GetDeviceVendor();
     UpdateWindowTitle(title_name, title_version, gpu_vendor);
+    current_game_name = QString::fromStdString(title_name);
 
     loading_screen->Prepare(QtCommon::system->GetAppLoader());
     loading_screen->show();
@@ -2461,6 +2499,9 @@ bool MainWindow::OnShutdownBegin() {
     connect(QtCommon::emu_thread.get(), &QThread::finished, this, &MainWindow::OnEmulationStopped);
     emit EmulationStopping();
 
+    // 1 s unless the game locked its exit (it then saves before quitting and gets 5 s). 2.0 made it
+    // 5 s for every game: OoT never answers the exit request, so each close sat 5 s, frames still
+    // running, before the force stop (2.0.5 logs, ROG Ally).
     int shutdown_time = 1000;
 
     if (QtCommon::system->DebuggerEnabled()) {
@@ -2615,6 +2656,17 @@ void MainWindow::OnEmulationStopped() {
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
     LOG_INFO(Frontend, "Emulation cleanup completed");
+
+    // 3.0.1: every game's log is shared (with the player's consent), not only OoT's.
+    if (const u64 program_id = current_program_id != 0 ? current_program_id
+                               : QtCommon::system != nullptr
+                                   ? QtCommon::system->GetApplicationProcessProgramID()
+                                   : 0;
+        program_id != 0) {
+        ExportLog::SyncGameLogBackground(vk_device_records, program_id, current_game_name);
+    }
+    current_program_id = 0;
+    current_game_name.clear();
 #ifdef ENABLE_UPDATE_CHECKER
     if (pending_update && !close_pending) {
         QTimer::singleShot(0, this, &MainWindow::OfferPendingUpdate);
@@ -3436,6 +3488,7 @@ void MainWindow::OnMenuRecentFile() {
 }
 
 void MainWindow::OnStartGame() {
+    LOG_INFO(Frontend, "Emulation resumed");
     PreventOSSleep();
 
     QtCommon::emu_thread->SetRunning(true);
@@ -3443,7 +3496,8 @@ void MainWindow::OnStartGame() {
     UpdateMenuState();
     OnTasStateChanged();
 
-    play_time_manager->SetProgramId(QtCommon::system->GetApplicationProcessProgramID());
+    current_program_id = QtCommon::system->GetApplicationProcessProgramID();
+    play_time_manager->SetProgramId(current_program_id);
     play_time_manager->Start();
 
     discord_rpc->Update();
@@ -3464,6 +3518,7 @@ void MainWindow::OnRestartGame() {
 }
 
 void MainWindow::OnPauseGame() {
+    LOG_INFO(Frontend, "Emulation paused (auto_paused={})", auto_paused);
     QtCommon::emu_thread->SetRunning(false);
     play_time_manager->Stop();
     UpdateMenuState();
@@ -3710,14 +3765,24 @@ void MainWindow::ShowFullscreen() {
         ui->menubar->hide();
         statusBar()->hide();
 
+        if (dekubi_home) {
+            dekubi_home->OnFullscreenChanged(true);
+        }
+
         show_fullscreen(this);
     } else {
         UISettings::values.renderwindow_geometry = render_window->saveGeometry();
+        if (dekubi_home) {
+            dekubi_home->OnFullscreenChanged(true);
+        }
         show_fullscreen(render_window);
     }
 }
 
 void MainWindow::HideFullscreen() {
+    if (dekubi_home) {
+        dekubi_home->OnFullscreenChanged(false);
+    }
     if (ui->action_Single_Window_Mode->isChecked()) {
         if (UsingExclusiveFullscreen()) {
             showNormal();
@@ -4342,6 +4407,16 @@ void MainWindow::OnExportLog() {
 }
 
 void MainWindow::ShowErrorWithExportLog(const QString& title, const QString& text) {
+    // 3.0.1: errors in any game are shared (with the player's consent), not only OoT's.
+    if (const u64 program_id = current_program_id != 0 ? current_program_id
+                               : QtCommon::system != nullptr
+                                   ? QtCommon::system->GetApplicationProcessProgramID()
+                                   : 0;
+        program_id != 0) {
+        ExportLog::SyncGameLogBackground(vk_device_records, program_id, current_game_name,
+                                         QStringLiteral("Error: %1").arg(title));
+    }
+
     if (!LichiiUi::Enabled()) {
         QMessageBox::critical(this, title, text);
         return;
@@ -5501,6 +5576,9 @@ void MainWindow::UpdateStatusBar() {
         case Settings::FrameGenType::XessFg:
             type_name = QStringLiteral("XeSS-FG");
             break;
+        case Settings::FrameGenType::AnrFg:
+            type_name = QStringLiteral("ANR-FG");
+            break;
         default:
             type_name = QStringLiteral("FG");
             break;
@@ -5540,16 +5618,138 @@ void MainWindow::UpdateGPUAccuracyButton() {
 }
 
 void MainWindow::UpdateOotFpsButton() {
+    if (!oot_fps_button) {
+        return;
+    }
     const bool fps30 = Settings::values.oot_30fps.GetValue();
-    oot_fps_button->setChecked(fps30);
-    oot_fps_button->setText(fps30 ? tr("30 FPS") : tr("60 FPS"));
+    const bool high_refresh = Settings::values.oot_high_refresh.GetValue();
+
+    if (fps30) {
+        oot_fps_button->setChecked(true);
+        oot_fps_button->setText(tr("30 FPS"));
+        oot_fps_button->setToolTip(tr("Frame Rate: 30 FPS (Battery Saver). Click to cycle / right-click for options"));
+    } else if (!high_refresh) {
+        oot_fps_button->setChecked(false);
+        oot_fps_button->setText(tr("60 FPS"));
+        oot_fps_button->setToolTip(tr("Frame Rate: 60 FPS (Smooth Standard). Click to cycle / right-click for options"));
+    } else {
+        oot_fps_button->setChecked(false);
+        oot_fps_button->setText(tr("UNCAPPED"));
+        oot_fps_button->setToolTip(tr("Frame Rate: UNCAPPED (Accurate Physics, 120Hz-144Hz). Click to cycle / right-click for options"));
+    }
 }
 
-void MainWindow::OnToggleOotFrameRate() {
-    Settings::values.oot_30fps.SetValue(!Settings::values.oot_30fps.GetValue());
+int MainWindow::CurrentFrameRateMode() const {
+    if (Settings::values.oot_30fps.GetValue()) {
+        return 0;
+    }
+    return Settings::values.oot_high_refresh.GetValue() ? 2 : 1;
+}
+
+// Dekubi 2.0.7 battery saver (draft by the local Ollama worker, logic corrected): on a handheld
+// tier, unplugging switches OoT to 30 FPS once; whatever the player picks afterwards on battery
+// stays, and plugging in restores the earlier mode unless the player changed it meanwhile.
+void MainWindow::CheckBatterySaver() {
+    const char* const tier_env = std::getenv("DEKUBI_DEVICE_TIER");
+    const std::string_view tier = tier_env != nullptr ? tier_env : "";
+    const bool handheld = tier == "deck" || tier == "ally" || tier == "low";
+    const Common::PowerStatus power = Common::GetPowerStatus();
+    if (!handheld || !Settings::values.battery_saver.GetValue() || !power.has_battery) {
+        if (battery_saved_mode >= 0) {
+            if (CurrentFrameRateMode() == 0) {
+                SetFrameRateMode(battery_saved_mode);
+            }
+            battery_saved_mode = -1;
+        }
+        return;
+    }
+    if (power.on_battery) {
+        if (battery_saved_mode < 0 && CurrentFrameRateMode() != 0) {
+            battery_saved_mode = CurrentFrameRateMode();
+            SetFrameRateMode(0);
+            statusBar()->showMessage(
+                tr("Battery saver: 30 FPS while unplugged (%1% battery). You can still pick "
+                   "another mode.")
+                    .arg(power.percentage),
+                6000);
+        } else if (battery_saved_mode < 0) {
+            battery_saved_mode = 0; // already 30 FPS: nothing to switch, nothing to restore
+        }
+        return;
+    }
+    if (battery_saved_mode >= 0) {
+        if (battery_saved_mode != 0 && CurrentFrameRateMode() == 0) {
+            SetFrameRateMode(battery_saved_mode);
+            statusBar()->showMessage(tr("Plugged in: frame rate mode restored"), 6000);
+        }
+        battery_saved_mode = -1;
+    }
+}
+
+void MainWindow::SetFrameRateMode(int mode) {
+    Settings::values.oot_30fps.SetGlobal(true);
+    Settings::values.oot_high_refresh.SetGlobal(true);
+    Settings::values.oot_high_refresh_cap.SetGlobal(true);
+    Settings::values.use_speed_limit.SetGlobal(true);
+    Settings::values.speed_limit.SetGlobal(true);
+    Settings::values.vsync_mode.SetGlobal(true);
+
+    if (mode == 0) {
+        // 30 FPS (Battery Saver): accurate pacing & physics, 1.0x speed limit enabled
+        Settings::values.oot_30fps.SetValue(true);
+        Settings::values.oot_high_refresh.SetValue(false);
+        Settings::values.oot_high_refresh_cap.SetValue(Settings::OotRefreshCap::Display);
+        Settings::values.use_speed_limit.SetValue(true);
+        Settings::values.speed_limit.SetValue(100);
+        Settings::values.vsync_mode.SetValue(Settings::VSyncMode::Fifo);
+        if (IsOotRunning()) {
+            SetOotHighRefresh(false);
+        }
+    } else if (mode == 1) {
+        // 60 FPS (Smooth Standard): smooth standard 60 FPS, 1.0x speed limit enabled, Fifo vsync
+        Settings::values.oot_30fps.SetValue(false);
+        Settings::values.oot_high_refresh.SetValue(false);
+        Settings::values.oot_high_refresh_cap.SetValue(Settings::OotRefreshCap::Display);
+        Settings::values.use_speed_limit.SetValue(true);
+        Settings::values.speed_limit.SetValue(100);
+        Settings::values.vsync_mode.SetValue(Settings::VSyncMode::Fifo);
+        if (IsOotRunning()) {
+            SetOotHighRefresh(false);
+        }
+    } else {
+        // UNCAPPED (Max Performance / 120Hz-240Hz+): dynamic sub-1.0 tick rate at 1.0x real-time speed
+        Settings::values.oot_30fps.SetValue(false);
+        Settings::values.oot_high_refresh.SetValue(true);
+        Settings::values.oot_high_refresh_cap.SetValue(Settings::OotRefreshCap::Unlimited);
+        Settings::values.use_speed_limit.SetValue(true);
+        Settings::values.speed_limit.SetValue(100);
+        if (Settings::values.vsync_mode.GetValue() == Settings::VSyncMode::Fifo) {
+            Settings::values.vsync_mode.SetValue(Settings::VSyncMode::Mailbox);
+        }
+        if (IsOotRunning()) {
+            SetOotHighRefresh(true);
+        }
+    }
+
     Settings::values.oot_fps_asked.SetValue(true);
     UpdateOotFpsButton();
     config->SaveAllValues();
+}
+
+void MainWindow::OnToggleOotFrameRate() {
+    const bool fps30 = Settings::values.oot_30fps.GetValue();
+    const bool high_refresh = Settings::values.oot_high_refresh.GetValue();
+
+    if (fps30) {
+        // 30 FPS -> 60 FPS
+        SetFrameRateMode(1);
+    } else if (!high_refresh) {
+        // 60 FPS -> UNCAPPED
+        SetFrameRateMode(2);
+    } else {
+        // UNCAPPED -> 30 FPS
+        SetFrameRateMode(0);
+    }
 }
 
 bool MainWindow::IsOotRunning() const {
@@ -5563,7 +5763,7 @@ bool MainWindow::ToggleOotHighRefresh() {
     if (!IsOotRunning()) {
         return false;
     }
-    SetOotHighRefresh(!Settings::OotHighRefreshPatched());
+    OnToggleOotFrameRate();
     return true;
 }
 
@@ -5582,8 +5782,9 @@ void MainWindow::SetOotHighRefresh(bool on) {
             text = tr("High refresh: on, but the 30 FPS mode wins");
             break;
         }
+        const auto cap = Settings::values.oot_high_refresh_cap.GetValue();
         int hz = 0;
-        switch (Settings::values.oot_high_refresh_cap.GetValue()) {
+        switch (cap) {
         case Settings::OotRefreshCap::Hz90:
             hz = 90;
             break;
@@ -5596,12 +5797,15 @@ void MainWindow::SetOotHighRefresh(bool on) {
         case Settings::OotRefreshCap::Hz165:
             hz = 165;
             break;
+        case Settings::OotRefreshCap::Unlimited:
         case Settings::OotRefreshCap::Display:
         default:
             break;
         }
-        text = hz != 0 ? tr("High refresh: on (%1 FPS cap)").arg(hz)
-                       : tr("High refresh: on (monitor refresh cap)");
+        text = cap == Settings::OotRefreshCap::Unlimited
+                   ? tr("High refresh: on (UNCAPPED, 1x speed)")
+               : hz != 0 ? tr("High refresh: on (%1 FPS cap)").arg(hz)
+                         : tr("High refresh: on (monitor refresh cap)");
         break;
     }
     case FileSys::OotHighRefreshSwitch::DisabledInAddOns:
@@ -5618,6 +5822,7 @@ void MainWindow::SetOotHighRefresh(bool on) {
         text = tr("High refresh: can't switch in this game version");
         break;
     }
+    UpdateOotFpsButton();
     statusBar()->showMessage(text, 4000);
     SetFPSSuffix();
 }

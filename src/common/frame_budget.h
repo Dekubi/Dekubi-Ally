@@ -7,7 +7,7 @@
 
 #include "common/common_types.h"
 
-// Where each frame's time goes, for the performance overlay's time rows.
+// Where each frame's time goes, for the performance overlay's time rows (Fritchii 2026-11-16).
 // The overlay turns the rows on with SetWanted; until then nothing here runs but one relaxed
 // load per Vulkan submission. Then:
 //  - the Vulkan scheduler writes one timestamp pair per submission (start of its upload command
@@ -59,7 +59,7 @@ struct Sample {
     double seconds{};  ///< wall time since the previous Take
     double gpu = -1;   ///< GPU busy share of the wall time, -1 when not measured
     bool gpu_unsupported{};
-    double cpu = -1;   ///< Dekubi's CPU time over (wall time x logical CPUs), -1 when unknown
+    double cpu = -1;   ///< Fritchii's CPU time over (wall time x logical CPUs), -1 when unknown
     /// Busy share of the busiest thread in each group, -1 when the group has no thread.
     std::array<double, Groups> busy{-1, -1, -1, -1};
 };

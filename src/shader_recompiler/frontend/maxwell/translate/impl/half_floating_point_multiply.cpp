@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/maxwell/translate/impl/half_floating_point_helper.h"
@@ -140,4 +139,3 @@ void TranslatorVisitor::HMUL2_32I(u64 insn) {
 }
 
 } // namespace Shader::Maxwell
-

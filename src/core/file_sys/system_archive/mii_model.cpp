@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/system_archive/mii_model.h"
@@ -37,4 +36,3 @@ VirtualDir MiiModel() {
 }
 
 } // namespace FileSys::SystemArchive
-

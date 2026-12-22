@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -38,4 +37,3 @@ inline void Deallocate(void* ptr, size_t size) {
 }
 
 } // namespace FileSys
-

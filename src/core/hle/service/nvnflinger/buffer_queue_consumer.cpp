@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-FileCopyrightText: Copyright 2014 The Android Open Source Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Parts of this implementation were based on:
@@ -327,4 +326,3 @@ Kernel::KReadableEvent* BufferQueueConsumer::GetNativeHandle(u32 type_id) {
 }
 
 } // namespace Service::android
-

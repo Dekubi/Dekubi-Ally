@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/psc/time/time_zone.h"
@@ -284,4 +283,3 @@ Result TimeZone::ToPosixTimeImpl(u32& out_count, std::span<s64> out_times,
 }
 
 } // namespace Service::PSC::Time
-

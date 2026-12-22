@@ -14,8 +14,11 @@ namespace VideoCommon {
 constexpr u64 HostCommitReserve = u64{2} << 30;
 
 /// The cache is not shrunk below this for host memory: a scene needs about this much, and under
-/// it the collector only deletes and decodes the same textures again.
+/// it the collector only deletes and decodes the same textures again. When host commit is critically
+/// low (< 1 GiB), allow shrinking down to 1.5 GiB so 8 GB GPUs evict before hitting VK_ERROR_OUT_OF_DEVICE_MEMORY.
 constexpr u64 MinHostCriticalMemory = u64{3} << 30;
+constexpr u64 EmergencyHostCriticalMemory = (u64{3} << 29); // 1536 MiB
+constexpr u64 LowCommitThreshold = u64{1} << 30;
 
 /// The most device memory the texture cache may hold before it collects in earnest, as host
 /// memory allows it. Windows charges device memory to the system's commit limit (RAM plus the
@@ -29,7 +32,9 @@ constexpr u64 HostCriticalMemory(u64 device_usage, u64 commit_room) {
     const u64 limit = commit_room > (std::numeric_limits<u64>::max)() - device_usage
                           ? (std::numeric_limits<u64>::max)()
                           : device_usage + commit_room;
-    return (std::max)(limit - (std::min)(limit, HostCommitReserve), MinHostCriticalMemory);
+    const u64 floor = commit_room < LowCommitThreshold ? EmergencyHostCriticalMemory
+                                                       : MinHostCriticalMemory;
+    return (std::max)(limit - (std::min)(limit, HostCommitReserve), floor);
 }
 
 } // namespace VideoCommon

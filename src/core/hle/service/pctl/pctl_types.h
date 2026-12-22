@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -45,7 +44,7 @@ static_assert(sizeof(PlayTimerSettingsOld) == 0x34, "PlayTimerSettingsOld has in
 
 // This is nn::pctl::PlayTimerSettings
 struct PlayTimerSettings {
-    std::array<u32, 17> settings; //21.1.0+ now takes 0x44
+    std::array<u32, 17> settings; //21.0.0+ now takes 0x44
 };
 static_assert(sizeof(PlayTimerSettings) == 0x44, "PlayTimerSettings has incorrect size.");
 
@@ -71,4 +70,3 @@ static_assert(sizeof(PlayTimerRemainingTimeDisplayInfo) == 0x18,
               "PlayTimerRemainingTimeDisplayInfo has incorrect size.");
 
 } // namespace Service::PCTL
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -35,4 +34,3 @@ std::unique_ptr<Core::ExclusiveMonitor> MakeExclusiveMonitor(Memory::Memory& mem
                                                              std::size_t num_cores);
 
 } // namespace Core
-

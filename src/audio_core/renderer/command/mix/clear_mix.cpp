@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <string>
@@ -22,4 +21,3 @@ bool ClearMixBufferCommand::Verify(const AudioRenderer::CommandListProcessor& pr
 }
 
 } // namespace AudioCore::Renderer
-

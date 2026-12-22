@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <string_view>
@@ -455,4 +454,3 @@ void EmitWriteLocal(EmitContext& ctx, ScalarU32 word_offset, ScalarU32 value) {
 }
 
 } // namespace Shader::Backend::GLASM
-

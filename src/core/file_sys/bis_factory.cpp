@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <fmt/ranges.h>
@@ -144,4 +143,3 @@ VirtualDir BISFactory::GetBCATDirectory(u64 title_id) const {
 }
 
 } // namespace FileSys
-

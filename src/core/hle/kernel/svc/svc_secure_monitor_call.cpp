@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/core.h"
@@ -49,4 +48,3 @@ void SvcWrap_CallSecureMonitor64From32(Core::System& system, std::span<uint64_t,
 }
 
 } // namespace Kernel::Svc
-

@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/common_types.h"
@@ -275,6 +274,11 @@ PixelFormat PixelFormatFromTextureInfo(TextureFormat format, ComponentType red, 
     case Hash(TextureFormat::ASTC_2D_6X5, UNORM, SRGB):
         return PixelFormat::ASTC_2D_6X5_SRGB;
     }
+    if (static_cast<u32>(format) == 0 && static_cast<u32>(red) == 0 &&
+        static_cast<u32>(green) == 0 && static_cast<u32>(blue) == 0 &&
+        static_cast<u32>(alpha) == 0) {
+        return PixelFormat::A8B8G8R8_UNORM;
+    }
     UNIMPLEMENTED_MSG("texture format={} srgb={} components={{{} {} {} {}}}",
                       static_cast<int>(format), is_srgb, static_cast<int>(red),
                       static_cast<int>(green), static_cast<int>(blue), static_cast<int>(alpha));
@@ -282,4 +286,3 @@ PixelFormat PixelFormatFromTextureInfo(TextureFormat format, ComponentType red, 
 }
 
 } // namespace VideoCommon
-

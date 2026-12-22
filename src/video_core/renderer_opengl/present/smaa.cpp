@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "video_core/host_shaders/opengl_smaa_glsl.h"
@@ -100,4 +99,3 @@ GLuint SMAA::Draw(ProgramManager& program_manager, GLuint input_texture) {
 }
 
 } // namespace OpenGL
-

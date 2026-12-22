@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
@@ -39,4 +38,3 @@ Id EmitSelectF64(EmitContext& ctx, Id cond, Id true_value, Id false_value) {
 }
 
 } // namespace Shader::Backend::SPIRV
-

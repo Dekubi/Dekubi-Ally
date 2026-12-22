@@ -1,14 +1,11 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
-#ifdef _WIN32
 #include <thread>
-#endif
 
 #include "common/host_memory.h"
 #include "common/typed_address.h"
@@ -71,7 +68,7 @@ public:
 
     Common::HostMemory buffer;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__) || defined(__FreeBSD__)
 private:
     void TrimZeroPages(std::stop_token stop);
     /// EDEN_NX2_MEM_OWNERS (on by default, =0 off): every 10 s, samples which guest pages are
@@ -84,4 +81,3 @@ private:
 };
 
 } // namespace Core
-

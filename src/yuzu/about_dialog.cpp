@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QIcon>
@@ -16,7 +16,7 @@ AboutDialog::AboutDialog(QWidget* parent)
     static const std::string build_id = std::string{Common::g_build_id};
     static const std::string dekubi_build =
         fmt::format("{} | {} | {}", std::string{Common::g_build_name},
-                    std::string{Common::g_build_version}, std::string{Common::g_compiler_id});
+                    std::string{Common::g_build_label}, std::string{Common::g_compiler_id});
 
     const auto override_build =
         fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
@@ -34,7 +34,12 @@ AboutDialog::AboutDialog(QWidget* parent)
                                        QString::fromUtf8(Common::g_build_date).left(10)));
     if (LichiiUi::Enabled()) {
         setWindowTitle(tr("About Dekubi"));
-        ui->labelYuzu->setText(QStringLiteral("<span style='font-size:30px'>Dekubi</span>"));
+        ui->labelYuzu->setText(
+            QStringLiteral("<span style='font-size:30px'>Dekubi Ally</span><br>"
+                           "<span style='font-size:12px; color:#888;'>Powered by Fritchii v6.5 Core by Frizti, "
+                           "with features from Lichii by Zortos</span><br>"
+                           "<span style='font-size:11px; color:#888;'>Shader precompile system and "
+                           "recipes by Frizti (Fritchii), used with permission</span>"));
     }
 }
 

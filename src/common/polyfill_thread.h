@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //
@@ -28,4 +27,3 @@ bool StoppableTimedWait(std::stop_token token, const std::chrono::duration<Rep, 
 }
 
 } // namespace Common
-

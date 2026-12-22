@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/fssystem/fssystem_aes_xts_storage.h"
@@ -531,4 +530,3 @@ NcaFsHeader::MetaDataHashType NcaFsHeaderReader::GetSparseMetaHashType() const {
 }
 
 } // namespace FileSys
-

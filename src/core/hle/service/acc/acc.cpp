@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -160,8 +159,8 @@ public:
             {15, nullptr, "GetProfileImage"},
             {16, nullptr, "GetProfileLargeImage"}, // 18.0.0+
             {21, nullptr, "LoadIdTokenCache"},
-            {100, nullptr, "RegisterUser"}, // [1.1.0-3.0.2] RegisterAsync
-            {101, nullptr, "RegisterUserWithUid"}, // [1.1.0-3.0.2] RegisterWithUidAsync
+            {100, nullptr, "RegisterUser"}, // [1.0.0-3.0.2] RegisterAsync
+            {101, nullptr, "RegisterUserWithUid"}, // [1.0.0-3.0.2] RegisterWithUidAsync
             {102, nullptr, "RegisterNetworkServiceAccountAsync"}, // 4.0.0+
             {103, nullptr, "RegisterNetworkServiceAccountWithUidAsync"}, // 4.0.0+
             {110, nullptr, "SetSystemProgramIdentification"},
@@ -639,7 +638,7 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {0, nullptr, "GetSessionId"},
-            {11, nullptr, "Unknown"}, // 1.1.0 - 2.3.0 (the name is blank on Switchbrew)
+            {11, nullptr, "Unknown"}, // 1.0.0 - 2.3.0 (the name is blank on Switchbrew)
             {12, nullptr, "GetAccountId"},
             {13, nullptr, "GetLinkedNintendoAccountId"},
             {14, nullptr, "GetNickname"},
@@ -970,7 +969,7 @@ Result Module::Interface::InitializeApplicationInfoBase() {
     case FileSys::StorageId::NandSystem:
     case FileSys::StorageId::NandUser:
     case FileSys::StorageId::SdCard:
-    case FileSys::StorageId::None: // Yuzu specific, differs from hardware
+    case FileSys::StorageId::None: // Emulator specific, differs from hardware
         application_info.application_type = ApplicationType::Digital;
         break;
     default:
@@ -1028,7 +1027,7 @@ void Module::Interface::InitializeApplicationInfoV2(HLERequestContext& ctx) {
 
 void Module::Interface::BeginUserRegistration(HLERequestContext& ctx) {
     const auto user_id = Common::UUID::MakeRandom();
-    profile_manager->CreateNewUser(user_id, "Eden");
+    profile_manager->CreateNewUser(user_id, "Fritchii");
 
     LOG_INFO(Service_ACC, "called, uuid={}", user_id.FormattedString());
 
@@ -1249,8 +1248,8 @@ public:
             {0, nullptr, "EnsureCacheAsync"},
             {1, nullptr, "LoadCache"},
             {2, nullptr, "GetDeviceAccountId"},
-            {50, nullptr, "RegisterNotificationTokenAsync"},   // 1.1.0 - 6.2.0
-            {51, nullptr, "UnregisterNotificationTokenAsync"}, // 1.1.0 - 6.2.0
+            {50, nullptr, "RegisterNotificationTokenAsync"},   // 1.0.0 - 6.2.0
+            {51, nullptr, "UnregisterNotificationTokenAsync"}, // 1.0.0 - 6.2.0
         };
         // clang-format on
         RegisterHandlers(functions);
@@ -1655,4 +1654,3 @@ void LoopProcess(Core::System& system) {
 }
 
 } // namespace Service::Account
-

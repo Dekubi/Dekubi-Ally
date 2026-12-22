@@ -4,10 +4,19 @@
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <memory>
+#include <QApplication>
 #include <QBoxLayout>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTabWidget>
+#include <QScreen>
+#include <QTabBar>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
+#include <QSlider>
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -122,10 +131,31 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
         setWindowTitle(tr("Settings"));
         ui->label->setText(tr("Some settings can't change while a game runs."));
         ui->label->setVisible(system.IsPoweredOn());
-        ui->selectorList->setFixedWidth(180);
+        ui->selectorList->setFixedWidth(200);
         layout()->setSizeConstraint(QLayout::SetNoConstraint);
         setMinimumSize(640, 460);
-        resize(940, 680);
+        // 2.0.7: the size comes from the screen it opens on (a 7" 1080p handheld and a 4K
+        // monitor both fit) and stays put while categories change.
+        const QScreen* const screen = parentWidget() ? parentWidget()->screen() : this->screen();
+        const QRect avail = screen ? screen->availableGeometry() : QRect{0, 0, 1280, 800};
+        const int width = std::clamp(avail.width() * 72 / 100, 640, 1600);
+        const int height = std::clamp(avail.height() * 85 / 100, 460, 1100);
+        resize(width, height);
+        move(avail.center() - QPoint{width / 2, height / 2});
+        // Touch: bigger rows in the category list.
+        ui->selectorList->setStyleSheet(QStringLiteral("QListWidget::item { padding: 12px 8px; }"));
+
+        // A normal window (minimise, maximise, close), with an optional full screen that is
+        // remembered: the "Full screen" button or F11.
+        setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        setWindowFlag(Qt::WindowMinMaxButtonsHint, true);
+        setWindowFlag(Qt::WindowCloseButtonHint, true);
+        fullscreen_button = ui->buttonBox->addButton(QString{}, QDialogButtonBox::ActionRole);
+        connect(fullscreen_button, &QPushButton::clicked, this, &ConfigureDialog::ToggleFullScreen);
+        if (UISettings::values.settings_fullscreen.GetValue()) {
+            setWindowState(windowState() | Qt::WindowFullScreen);
+        }
+        UpdateFullScreenButton();
 
         // OoT's own values (Configure Game) beat these, the usual "my settings didn't apply".
         if (const QStringList overrides = LichiiUi::OcarinaGameOverrides();
@@ -154,8 +184,121 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
         }
     }
 
-    // Selects the leftmost button on the bottom bar (Cancel as of writing)
-    ui->buttonBox->setFocus();
+    ui->selectorList->setFocus();
+}
+
+void ConfigureDialog::ToggleFullScreen() {
+    const bool full = !isFullScreen();
+    setWindowState(full ? (windowState() | Qt::WindowFullScreen)
+                        : (windowState() & ~Qt::WindowFullScreen));
+    UISettings::values.settings_fullscreen.SetValue(full);
+    UpdateFullScreenButton();
+}
+
+void ConfigureDialog::UpdateFullScreenButton() {
+    if (fullscreen_button) {
+        fullscreen_button->setText(isFullScreen() ||
+                                           UISettings::values.settings_fullscreen.GetValue()
+                                       ? tr("Exit full screen (F11)")
+                                       : tr("Full screen (F11)"));
+    }
+}
+
+namespace {
+// 3.0.1: a controller's Right / A from the category list lands on the tab's first option, not
+// on the page's scroll area (which takes no input).
+void FocusFirstOption(QWidget* page) {
+    for (QWidget* const widget : page->findChildren<QWidget*>()) {
+        if (widget->isVisibleTo(page) && widget->isEnabled() &&
+            (widget->focusPolicy() & Qt::TabFocus) && !qobject_cast<QScrollBar*>(widget) &&
+            !qobject_cast<QScrollArea*>(widget) && !qobject_cast<QTabBar*>(widget) &&
+            !qobject_cast<QTabWidget*>(widget)) {
+            widget->setFocus(Qt::TabFocusReason);
+            return;
+        }
+    }
+    page->setFocus(Qt::TabFocusReason);
+}
+} // namespace
+
+void ConfigureDialog::keyPressEvent(QKeyEvent* event) {
+    const int key = event->key();
+
+    if (key == Qt::Key_F11 && fullscreen_button) {
+        ToggleFullScreen();
+        return;
+    }
+
+    // Bumpers (LB / RB) switch sub-tabs or categories
+    if (key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+        if (ui->tabWidget->count() > 1) {
+            int idx = ui->tabWidget->currentIndex();
+            const int count = ui->tabWidget->count();
+            idx = (key == Qt::Key_PageDown) ? (idx + 1) % count : (idx - 1 + count) % count;
+            ui->tabWidget->setCurrentIndex(idx);
+            event->accept();
+            return;
+        } else if (ui->selectorList->count() > 1) {
+            int row = ui->selectorList->currentRow();
+            const int count = ui->selectorList->count();
+            row = (key == Qt::Key_PageDown) ? (row + 1) % count : (row - 1 + count) % count;
+            ui->selectorList->setCurrentRow(row);
+            event->accept();
+            return;
+        }
+    }
+
+    // Escape (Gamepad [B]): if inside subtab, return focus to selectorList; if already on selectorList, reject/close
+    if (key == Qt::Key_Escape) {
+        if (ui->selectorList->hasFocus()) {
+            reject();
+            event->accept();
+            return;
+        } else {
+            ui->selectorList->setFocus(Qt::TabFocusReason);
+            event->accept();
+            return;
+        }
+    }
+
+    // Left arrow: if inside tabWidget or sub-widgets (and not a slider), hand focus back to selectorList
+    if (key == Qt::Key_Left) {
+        QWidget* focused = QApplication::focusWidget();
+        if (focused && focused != ui->selectorList && !qobject_cast<QSlider*>(focused)) {
+            ui->selectorList->setFocus(Qt::TabFocusReason);
+            event->accept();
+            return;
+        }
+    }
+
+    // Right arrow: if on selectorList, move focus into active subtab
+    if (key == Qt::Key_Right) {
+        if (ui->selectorList->hasFocus()) {
+            if (auto* curr = ui->tabWidget->currentWidget()) {
+                FocusFirstOption(curr);
+                event->accept();
+                return;
+            }
+        }
+    }
+
+    // Enter / Return (Gamepad [A]): if focused on selectorList, advance into subtab; if button/checkbox, click it
+    if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
+        QWidget* focused = QApplication::focusWidget();
+        if (focused == ui->selectorList) {
+            if (auto* curr = ui->tabWidget->currentWidget()) {
+                FocusFirstOption(curr);
+                event->accept();
+                return;
+            }
+        } else if (auto* btn = qobject_cast<QAbstractButton*>(focused)) {
+            btn->click();
+            event->accept();
+            return;
+        }
+    }
+
+    QDialog::keyPressEvent(event);
 }
 
 ConfigureDialog::~ConfigureDialog() = default;
@@ -275,6 +418,9 @@ void ConfigureDialog::UpdateVisibleTabs() {
     ui->tabWidget->clear();
 
     const auto tabs = qvariant_cast<QList<QWidget*>>(items[0]->data(Qt::UserRole));
+
+    // 3.0.0: every category shows its tabs again, as in 2.0.6 (owner).
+    ui->tabWidget->tabBar()->setVisible(true);
 
     for (auto* const tab : tabs) {
         LOG_DEBUG(Frontend, "{}", tab->accessibleName().toStdString());

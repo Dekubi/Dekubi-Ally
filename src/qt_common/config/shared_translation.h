@@ -4,7 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 Torzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -22,6 +22,12 @@ namespace ConfigurationShared {
 using TranslationMap = std::map<u32, std::pair<QString, QString>>;
 using ComboboxTranslations = std::vector<std::pair<u32, QString>>;
 using ComboboxTranslationMap = std::map<u32, ComboboxTranslations>;
+
+/// The ComboboxTranslationMap key of an integer setting shown as a list (Specialization::List):
+/// its id with the top bit set, apart from the enum indices.
+constexpr u32 IntegerListKey(u32 setting_id) {
+    return 0x80000000U | setting_id;
+}
 
 std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent);
 
@@ -86,6 +92,7 @@ static const std::map<Settings::ScalingFilter, QString> scaling_filter_texts_map
     {Settings::ScalingFilter::SgsrEdge, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "SGSR EdgeDir"))},
     {Settings::ScalingFilter::Fsr3, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "FSR 1 Soft"))},
     {Settings::ScalingFilter::Xess, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "XeSS"))},
+    {Settings::ScalingFilter::Pssr, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "PSSR"))},
 };
 
 static const std::map<Settings::ConsoleMode, QString> use_docked_mode_texts_map = {

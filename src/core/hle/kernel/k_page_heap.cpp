@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/core.h"
@@ -210,4 +209,3 @@ size_t KPageHeap::CalculateManagementOverheadSize(size_t region_size, const size
 }
 
 } // namespace Kernel
-

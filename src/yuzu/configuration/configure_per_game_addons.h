@@ -56,6 +56,7 @@ public slots:
 
 protected:
     void showContextMenu(const QPoint& pos);
+    bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
     void changeEvent(QEvent* event) override;

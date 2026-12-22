@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/ir/value.h"
@@ -137,4 +136,3 @@ void LowerFp16ToFp32(IR::Program& program) {
 }
 
 } // namespace Shader::Optimization
-

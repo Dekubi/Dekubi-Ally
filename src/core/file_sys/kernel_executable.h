@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -85,6 +84,9 @@ public:
     u32 GetBSSSize() const;
     u32 GetBSSOffset() const;
 
+    // The header and the stored sections, which is where the next KIP of an INI1 starts.
+    u64 GetSize() const;
+
 private:
     Loader::ResultStatus status;
 
@@ -108,4 +110,3 @@ private:
 };
 
 } // namespace FileSys
-

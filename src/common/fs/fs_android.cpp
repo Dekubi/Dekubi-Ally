@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/android/android_common.h"
@@ -120,4 +119,3 @@ std::string GetFilename(const std::string& filepath) {
 }
 
 } // namespace Common::FS::Android
-

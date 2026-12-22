@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <glad/glad.h>
@@ -134,4 +133,3 @@ void ProgramManager::UnbindCompute() {
     }
 }
 } // namespace OpenGL
-

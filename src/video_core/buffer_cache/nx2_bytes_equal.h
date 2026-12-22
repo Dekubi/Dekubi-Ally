@@ -17,7 +17,7 @@ namespace VideoCommon {
 
 /// Whether [a, a + size) and [b, b + size) hold the same bytes. Inline, 128 bytes per step with an
 /// early exit: memcmp is an out-of-line ucrt call that clang does not expand for 4 KiB pages
-/// (zortos293/Lichii#717 Nx2BufCache::BytesEqual, EDEN_NX2_PAGE_CMP). SSE2 only, so any x86-64
+/// (the original's Nx2BufCache::BytesEqual, EDEN_NX2_PAGE_CMP). SSE2 only, so any x86-64
 /// CPU; other hosts use memcmp.
 [[nodiscard]] inline bool Nx2BytesEqual(const u8* a, const u8* b, std::size_t size) {
 #ifdef NX2_BYTES_EQUAL_SSE2
@@ -35,6 +35,15 @@ namespace VideoCommon {
         acc = _mm_or_si128(acc, _mm_xor_si128(load(a, 6), load(b, 6)));
         acc = _mm_or_si128(acc, _mm_xor_si128(load(a, 7), load(b, 7)));
         if (_mm_movemask_epi8(_mm_cmpeq_epi8(acc, _mm_setzero_si128())) != 0xFFFF) {
+            return false;
+        }
+    }
+    // 16 bytes a step for the rest (uniform sizes are multiples of 16): memcmp only for a tail
+    // under 16 bytes.
+    for (; offset + 16 <= size; offset += 16) {
+        const __m128i x = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + offset)),
+                                        _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + offset)));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128())) != 0xFFFF) {
             return false;
         }
     }

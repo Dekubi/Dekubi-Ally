@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/settings_input.h"
@@ -45,4 +44,3 @@ const std::array<const char*, NumMouseButtons> mapping = {{
 }};
 }
 } // namespace Settings
-

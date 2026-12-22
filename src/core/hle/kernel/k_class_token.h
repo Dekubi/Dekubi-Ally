@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -129,4 +128,3 @@ template <typename T>
 static constexpr inline ClassTokenType ClassToken = KClassTokenGenerator::ClassToken<T>;
 
 } // namespace Kernel
-

@@ -39,6 +39,7 @@ namespace Common {
             } else {
                 info.percentage = status.BatteryLifePercent;
                 info.charging = (status.BatteryFlag & 8) != 0;
+                info.on_battery = status.ACLineStatus == 0; // 0 offline, 1 online, 255 unknown
             }
         } else {
             info.has_battery = false;
@@ -92,6 +93,8 @@ namespace Common {
             std::string status;
             std::getline(statFile, status);
             info.charging = (status == "Charging");
+            // "Full" / "Not charging" are plugged in too: only "Discharging" is on the battery.
+            info.on_battery = info.has_battery && status == "Discharging";
         }
 #else
         info.has_battery = false;

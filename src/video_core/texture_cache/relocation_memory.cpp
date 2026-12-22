@@ -20,6 +20,7 @@
 namespace VideoCommon::RelocationMemory {
 namespace {
 
+
 /// TextureCacheBase::RelocationShapeKey of a single-level, single-layer, single-sample 2D image.
 constexpr u64 Key(u32 format, u32 width, u32 height) {
     return (u64{format & 0xFF} << 56) | (u64{1} << 52) | (u64{1} << 48) | (u64{1} << 36) |

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -16,4 +15,3 @@ void SendInterProcessorInterrupt(KernelCore& kernel, u64 core_mask);
 } // namespace KInterruptManager
 
 } // namespace Kernel
-

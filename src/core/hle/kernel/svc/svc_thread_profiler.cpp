@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/svc.h"
@@ -58,4 +57,3 @@ Result GetLastThreadInfo64From32(Core::System& system, ilp32::LastThreadContext*
 }
 
 } // namespace Kernel::Svc
-

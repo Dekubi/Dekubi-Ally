@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -339,4 +338,3 @@ constexpr u32 ElfDtRelrent = 37;     /* Size of one RELR relative relocation */
 
 } // namespace ELF
 } // namespace Common
-

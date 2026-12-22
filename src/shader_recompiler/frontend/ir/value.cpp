@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/ir/value.h"
@@ -95,4 +94,3 @@ bool Value::operator!=(const Value& other) const {
 }
 
 } // namespace Shader::IR
-

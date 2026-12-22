@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-FileCopyrightText: 2014 Citra Emulator Project
@@ -255,7 +255,7 @@ struct FileBackend final : public Backend {
         file.emplace(filename, FS::FileAccessMode::Write, FS::FileType::TextFile);
         path = filename;
         if (!file->IsOpen()) {
-            // Another Lichii still holds the log (one that never finished closing, e.g. after
+            // Another Fritchii still holds the log (one that never finished closing, e.g. after
             // an update's restart): without this the session logged nothing and Export Log sent
             // that process's old log (a v5.3 log in a v5.5 export, 2026-11-09).
             auto busy = filename;
@@ -305,14 +305,9 @@ struct FileBackend final : public Backend {
 #endif
         bytes_written += file->WriteSpan(std::span<const char>{message.begin(), message.end()});
 
-        // Option to log each line rather than 4k buffers. Otherwise the file still gets what was
-        // logged up to a second ago: a frozen or killed process never writes its last buffer,
-        // and the log export then showed only a session's first seconds (ROG Ally, 2026-11-17).
-        const auto now = std::chrono::steady_clock::now();
-        if (Settings::values.log_flush_line.GetValue() || now - last_flush >= std::chrono::seconds{1}) {
+        // Option to log each line rather than 4k buffers
+        if (Settings::values.log_flush_line.GetValue())
             file->Flush();
-            last_flush = now;
-        }
 
         using namespace Common::Literals;
         // Prevent logs from exceeding a set maximum size in the event that log entries are spammed.
@@ -333,7 +328,6 @@ struct FileBackend final : public Backend {
 private:
     std::optional<FS::IOFile> file;
     std::size_t bytes_written = 0;
-    std::chrono::steady_clock::time_point last_flush{};
     bool enabled = true;
 };
 #endif
@@ -370,7 +364,9 @@ struct DebuggerBackend final : public Backend {
     explicit DebuggerBackend() noexcept = default;
     ~DebuggerBackend() noexcept override = default;
     void Write(const Entry& entry) noexcept override {
-        ::OutputDebugStringW(UTF8ToUTF16W(FormatLogMessage(entry)).c_str());
+        if (::IsDebuggerPresent()) {
+            ::OutputDebugStringW(UTF8ToUTF16W(FormatLogMessage(entry)).c_str());
+        }
     }
     void Flush() noexcept override {}
 };
@@ -433,6 +429,9 @@ struct Impl {
     LogcatBackend lc_backend{};
 #endif
     std::chrono::steady_clock::time_point time_origin{std::chrono::steady_clock::now()};
+    // Flushes the log file every second, so a killed process (SIGKILL, OOM killer) still leaves
+    // its last lines. Last member: stopped and joined before the backends go away.
+    std::jthread flusher;
 };
 } // Anonymous namespace
 
@@ -467,6 +466,12 @@ void Initialize() {
         const auto& log_dir = GetEdenPath(EdenPath::LogDir);
         void(CreateDir(log_dir));
         logging_instance->file_backend.emplace(log_dir / LOG_FILE);
+        logging_instance->flusher = std::jthread([](std::stop_token token) {
+            Common::SetCurrentThreadName("LogFlush");
+            while (Common::StoppableTimedWait(token, std::chrono::seconds{1})) { // false once stopped
+                logging_instance->file_backend->Flush(); // fflush locks the FILE itself
+            }
+        });
 #endif
     }
 }
@@ -492,6 +497,29 @@ std::filesystem::path FilePath(bool* primary_locked) {
     }
 #endif
     return {};
+}
+
+void FmtCrashMessageImpl(const char* filename, unsigned int line_num, const char* function, fmt::string_view format, const fmt::format_args& args) noexcept {
+#ifndef __OPENORBIS__
+    if (!logging_instance || !logging_instance->file_backend)
+        return;
+    char buffer[2048];
+    const auto result = fmt::vformat_to_n(buffer, sizeof(buffer) - 1, format, args);
+    const std::size_t length = (std::min)(result.size, sizeof(buffer) - 1);
+    buffer[length] = '\0';
+    const Entry e{
+        .message = buffer,
+        .message_len = length,
+        .timestamp = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - logging_instance->time_origin),
+        .log_class = Class::Common,
+        .log_level = Level::Critical,
+        .filename = TrimSourcePath(filename),
+        .function = function,
+        .line_num = line_num,
+    };
+    logging_instance->file_backend->Write(e);
+    logging_instance->file_backend->Flush();
+#endif
 }
 
 void SetGlobalFilter(const Filter& filter) {
@@ -568,5 +596,3 @@ void FmtLogMessageImpl(Class log_class, Level log_level, const char* filename, u
     }
 }
 } // namespace Common::Log
-
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
@@ -181,4 +180,3 @@ Id EmitBoundImageAtomicExchange32(EmitContext&) {
 }
 
 } // namespace Shader::Backend::SPIRV
-

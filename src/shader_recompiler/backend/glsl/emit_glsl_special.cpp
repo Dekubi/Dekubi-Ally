@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/glsl/emit_glsl_instructions.h"
@@ -108,4 +107,3 @@ void EmitEndPrimitive(EmitContext& ctx, const IR::Value& stream) {
 }
 
 } // namespace Shader::Backend::GLSL
-

@@ -43,6 +43,9 @@ TEST_CASE("OoT anti-aliasing choice picks the upscaler; DLSS keeps its setting",
     // XeSS choice.
     CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Xess, true, true, "") == Xess);
     CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Xess, false, false, "") == Xess);
+    // DLSS choice.
+    CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Dlss, false, true, "") == Dlss);
+    CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Dlss, false, false, "") == Native);
     // The environment override still decides.
     CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Fsr3, false, false, "native") == Native);
     CHECK(SelectOcarinaUpscaler(OotAntiAliasing::Fsr4, false, true, "dlss") == Dlss);

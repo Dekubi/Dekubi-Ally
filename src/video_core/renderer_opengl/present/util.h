@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -41,4 +40,3 @@ static inline OGLSampler CreateNearestNeighborSampler() {
 }
 
 } // namespace OpenGL
-

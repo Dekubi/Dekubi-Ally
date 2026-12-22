@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/glsl/emit_glsl_instructions.h"
@@ -74,4 +73,3 @@ void EmitWriteSharedU128(EmitContext& ctx, std::string_view offset, std::string_
 }
 
 } // namespace Shader::Backend::GLSL
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // For spv::HasResultAndType and spv::OpToString (FindSpirvIdProblem). Defined before anything
@@ -158,4 +157,3 @@ std::string FindSpirvIdProblem(std::span<const u32> code) {
 }
 
 } // namespace Vulkan
-

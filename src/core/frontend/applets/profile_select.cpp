@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/settings.h"
@@ -19,4 +18,3 @@ void DefaultProfileSelectApplet::SelectProfile(SelectProfileCallback callback,
 }
 
 } // namespace Core::Frontend
-

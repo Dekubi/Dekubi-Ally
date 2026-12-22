@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -14,4 +13,3 @@ VideoCore::Surface::PixelFormat PixelFormatFromTextureInfo(
     Tegra::Texture::ComponentType alpha_component, bool is_srgb) noexcept;
 
 } // namespace VideoCommon
-

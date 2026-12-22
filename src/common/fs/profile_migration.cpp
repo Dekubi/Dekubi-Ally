@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "common/fs/profile_migration.h"
@@ -451,5 +451,3 @@ void RunImport(const Plan& plan, const Prepare& prepare) {
 }
 
 } // namespace Common::FS::ProfileMigration
-
-

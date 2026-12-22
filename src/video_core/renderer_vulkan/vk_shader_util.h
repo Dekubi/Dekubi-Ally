@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -28,4 +27,3 @@ bool SpirvSelfCheck();
 [[nodiscard]] std::string FindSpirvIdProblem(std::span<const u32> code);
 
 } // namespace Vulkan
-

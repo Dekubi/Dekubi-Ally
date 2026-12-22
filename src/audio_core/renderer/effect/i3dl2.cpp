@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/effect/i3dl2.h"
@@ -92,4 +91,3 @@ CpuAddr I3dl2ReverbInfo::GetWorkbuffer(s32 index) {
 }
 
 } // namespace AudioCore::Renderer
-

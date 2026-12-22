@@ -1,21 +1,20 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
 
-// dekubi data directories
+// yuzu data directories
 
-// Lichii keeps its own profile (v5.8, the owner's call): imported from eden (Eden, Lichii
-// before build 150, earlier Lichii) or lichii (Lichii 150+) on the first launch.
+// Fritchii keeps its own profile (v5.8, the owner's call): imported from eden (Eden, Lichii
+// before build 150, earlier Fritchii) or lichii (Lichii 150+) on the first launch.
 #define EDEN_DIR "dekubi"
 #define EDEN_LEGACY_DIR "eden"
 #define LICHII_DIR "lichii"
 #define PORTABLE_DIR "user"
 
-// Sub-directories contained within a dekubi data directory
+// Sub-directories contained within a yuzu data directory
 #define AMIIBO_DIR "amiibo"
 #define CACHE_DIR "cache"
 #define CONFIG_DIR "config"
@@ -24,7 +23,6 @@
 #define KEYS_DIR "keys"
 #define LOAD_DIR "load"
 #define LOG_DIR "log"
-#define LOSSLESS_DIR "lossless"
 #define NAND_DIR "nand"
 #define PLAY_TIME_DIR "play_time"
 #define POST_PRESET_DIR "post_presets"
@@ -35,6 +33,7 @@
 #define STREAMLINE_DIR "streamline"
 #define FIDELITYFX_DIR "fidelityfx"
 #define XESS_DIR "xess"
+#define LOSSLESS_DIR "lossless"
 #define TAS_DIR "tas"
 #define ICONS_DIR "icons"
 
@@ -45,10 +44,7 @@
 #define SUYU_DIR "suyu"
 #define RYUJINX_DIR "Ryujinx"
 
-// dekubi-specific files
+// yuzu-specific files
 #define LOG_FILE "eden_log.txt"
 #define LOSSLESS_DLL_FILE "Lossless.dll"
 #define LOSSLESS_CACHE_FILE "lsfg_spirv.cache"
-
-
-

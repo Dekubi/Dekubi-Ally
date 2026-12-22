@@ -7,6 +7,10 @@
  */
 
 #include <signal.h>
+#include <cstdio>
+#if defined(__linux__) || defined(__FreeBSD__)
+#    include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -59,6 +63,11 @@ class SigHandler {
     std::shared_mutex code_block_infos_mutex;
     struct sigaction old_sa_segv;
     struct sigaction old_sa_bus;
+#if defined(__linux__) || defined(__FreeBSD__)
+    struct sigaction old_sa_abrt{};
+    struct sigaction old_sa_ill{};
+    struct sigaction old_sa_fpe{};
+#endif
     std::unique_ptr<uint8_t[]> signal_stack_memory;
     bool supports_fast_mem = true;
 public:
@@ -86,12 +95,17 @@ public:
             supports_fast_mem = false;
             return;
         }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
         if (sigaction(SIGBUS, &sa, &old_sa_bus) != 0) {
             fmt::print(stderr, "dynarmic: POSIX SigHandler: could not set SIGBUS handler\n");
             supports_fast_mem = false;
             return;
         }
+#endif
+#if defined(__linux__) || defined(__FreeBSD__)
+        sigaction(SIGABRT, &sa, &old_sa_abrt);
+        sigaction(SIGILL, &sa, &old_sa_ill);
+        sigaction(SIGFPE, &sa, &old_sa_fpe);
 #endif
     }
 
@@ -121,9 +135,8 @@ void SigHandler::RegisterHandler() {
 }
 
 void SigHandler::SigAction(int sig, siginfo_t* info, void* raw_context) {
-    DEBUG_ASSERT(sig == SIGSEGV || sig == SIGBUS);
     CTX_DECLARE(raw_context);
-    {
+    if (sig == SIGSEGV || sig == SIGBUS) {
         std::shared_lock guard(sig_handler->code_block_infos_mutex);
         if (auto const iter = sig_handler->FindCodeBlockInfo(CTX_PC); iter != sig_handler->code_block_infos.end()) {
             FakeCall fc = iter->second.cb(CTX_PC);
@@ -143,9 +156,47 @@ void SigHandler::SigAction(int sig, siginfo_t* info, void* raw_context) {
             return;
         }
     }
-    LOG_ERROR(Core, "Unhandled {} at {:#018x}\n", sig == SIGSEGV ? "SIGSEGV" : "SIGBUS", CTX_PC);
+    const char* sig_name = "SIGNAL";
+    switch (sig) {
+    case SIGSEGV: sig_name = "SIGSEGV"; break;
+    case SIGBUS: sig_name = "SIGBUS"; break;
+    case SIGABRT: sig_name = "SIGABRT"; break;
+    case SIGILL: sig_name = "SIGILL"; break;
+    case SIGFPE: sig_name = "SIGFPE"; break;
+    default: break;
+    }
+#if defined(__linux__) || defined(__FreeBSD__)
+    {
+        // Name the module and offset so the crash can be resolved with addr2line later.
+        Dl_info dl{};
+        const auto pc = static_cast<uintptr_t>(CTX_PC);
+        const bool found = dladdr(reinterpret_cast<void*>(pc), &dl) != 0;
+        LOG_ERROR(Core, "Unhandled {} at {:#018x} (data {:#018x}), module {} +{:#x}, symbol {}\n",
+                  sig_name, pc,
+                  reinterpret_cast<uintptr_t>(info ? info->si_addr : nullptr),
+                  found && dl.dli_fname ? dl.dli_fname : "?",
+                  found ? pc - reinterpret_cast<uintptr_t>(dl.dli_fbase) : uintptr_t{0},
+                  found && dl.dli_sname ? dl.dli_sname : "?");
+        std::fflush(nullptr);
+    }
+#else
+    LOG_ERROR(Core, "Unhandled {} at {:#018x}\n", sig_name, CTX_PC);
+    std::fflush(nullptr);
+#endif
 
-    struct sigaction* retry_sa = sig == SIGSEGV ? &sig_handler->old_sa_segv : &sig_handler->old_sa_bus;
+    struct sigaction* retry_sa = &sig_handler->old_sa_segv;
+    if (sig == SIGBUS) {
+        retry_sa = &sig_handler->old_sa_bus;
+    }
+#if defined(__linux__) || defined(__FreeBSD__)
+    else if (sig == SIGABRT) {
+        retry_sa = &sig_handler->old_sa_abrt;
+    } else if (sig == SIGILL) {
+        retry_sa = &sig_handler->old_sa_ill;
+    } else if (sig == SIGFPE) {
+        retry_sa = &sig_handler->old_sa_fpe;
+    }
+#endif
     if (retry_sa->sa_flags & SA_SIGINFO) {
         retry_sa->sa_sigaction(sig, info, raw_context);
         return;

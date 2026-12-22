@@ -105,17 +105,23 @@ std::string ResolveGameNameAlias(const std::string& raw_name, u64 title_id) {
         {"mario-kart-world", "Mario Kart World"},
         {"dkb", "Donkey Kong Bananza"},
         {"donkeykongbananza", "Donkey Kong Bananza"},
+        {"donkey-kong-bananza", "Donkey Kong Bananza"},
+        {"donkey-kong-bananza-update", "Donkey Kong Bananza"},
         {"kar", "Kirby Air Riders"},
         {"kirbyairriders", "Kirby Air Riders"},
         {"mp4", "Metroid Prime 4: Beyond"},
         {"metroidprime4", "Metroid Prime 4: Beyond"},
         {"plza", "Pokemon Legends: Z-A"},
         {"pokemonlegendsza", "Pokemon Legends: Z-A"},
+        {"pokemon-legends-z-a", "Pokemon Legends: Z-A"},
+        {"pokemon-legends-z-a-switch-2", "Pokemon Legends: Z-A"},
+        {"pokemon-legends-za-switch-2", "Pokemon Legends: Z-A"},
         {"mk8", "Mario Kart 8 Deluxe"},
         {"mk8d", "Mario Kart 8 Deluxe"},
         {"smo", "Super Mario Odyssey"},
         {"botw", "The Legend of Zelda: Breath of the Wild"},
         {"totk", "The Legend of Zelda: Tears of the Kingdom"},
+        {"oot", "The Legend of Zelda: Ocarina of Time"},
         {"ssbu", "Super Smash Bros. Ultimate"},
         {"acnh", "Animal Crossing: New Horizons"},
         {"smbw", "Super Mario Bros. Wonder"},
@@ -124,8 +130,38 @@ std::string ResolveGameNameAlias(const std::string& raw_name, u64 title_id) {
         {"lm3", "Luigi's Mansion 3"},
         {"pikmin4", "Pikmin 4"},
     };
-    const std::string slug = NormalizeGameSlug(raw_name);
+    // Strip trailing parenthetical/bracketed dump tags like "(update)", "[v1.0]", "Switch 2".
+    std::string cleaned = raw_name;
+    while (!cleaned.empty()) {
+        const auto pos = cleaned.find_last_of("([");
+        if (pos != std::string::npos && pos > 0) {
+            cleaned.erase(pos);
+            while (!cleaned.empty() && std::isspace(static_cast<unsigned char>(cleaned.back()))) {
+                cleaned.pop_back();
+            }
+        } else {
+            break;
+        }
+    }
+    const auto strip_suffix = [](std::string& s, std::string_view suffix) {
+        if (s.size() > suffix.size() &&
+            Common::ToLower(s.substr(s.size() - suffix.size())) == suffix) {
+            s.erase(s.size() - suffix.size());
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+                s.pop_back();
+            }
+        }
+    };
+    strip_suffix(cleaned, "switch 2 edition");
+    strip_suffix(cleaned, "switch 2");
+    strip_suffix(cleaned, "update");
+
+    const std::string slug = NormalizeGameSlug(cleaned);
     if (const auto it = by_alias.find(slug); it != by_alias.end()) {
+        return it->second;
+    }
+    const std::string raw_slug = NormalizeGameSlug(raw_name);
+    if (const auto it = by_alias.find(raw_slug); it != by_alias.end()) {
         return it->second;
     }
     if (slug.empty()) {
@@ -133,7 +169,7 @@ std::string ResolveGameNameAlias(const std::string& raw_name, u64 title_id) {
             return it->second;
         }
     }
-    return raw_name;
+    return cleaned.empty() ? raw_name : cleaned;
 }
 
 std::string UrlEncode(std::string_view value) {
@@ -162,7 +198,8 @@ constexpr std::string_view SgdbApiBase = "https://www.steamgriddb.com/api/v2";
 
 bool IsAllowedIconHost(std::string_view host) {
     return host == "switchiconshowdown.com" || host == "steamgriddb.com" ||
-           host.ends_with(".steamgriddb.com");
+           host.ends_with(".steamgriddb.com") || host == "store.steampowered.com" ||
+           host == "steamstatic.com" || host.ends_with(".steamstatic.com");
 }
 
 enum class HttpStatus { Ok, NetworkError, Timeout, Cancelled, Unauthorized };
@@ -571,6 +608,138 @@ void IconSearch::Start(const QString& name, u64 title_id) {
 
 bool IconSearch::IsRunning() const {
     return watcher.isRunning();
+}
+
+std::vector<u8> IconSearch::FetchSilent(const QString& name, u64 title_id,
+                                        const std::atomic_bool& cancel) {
+    const std::string query = name.trimmed().toStdString();
+    if (query.empty() && title_id == 0) {
+        return {};
+    }
+    const std::string api_key = UISettings::values.steamgriddb_api_key.GetValue();
+    IconSearchResult res = RunIconSearch(query, title_id, api_key, cancel);
+    if (res.status == IconSearchStatus::Found && !res.icon_bytes.empty()) {
+        return std::move(res.icon_bytes);
+    }
+    if (res.status == IconSearchStatus::Choices && !res.choices.empty()) {
+        return std::move(res.choices.front());
+    }
+    return {};
+}
+
+std::vector<u8> IconSearch::FetchBackdropSilent(const QString& name, u64 title_id,
+                                                const std::atomic_bool& cancel) {
+    using namespace std::chrono;
+    try {
+        const std::string raw_query = name.trimmed().toStdString();
+        const std::string search_name = ResolveGameNameAlias(raw_query, title_id);
+        if (search_name.empty()) {
+            return {};
+        }
+        const auto deadline = steady_clock::now() + SearchDeadline;
+        const auto validate_hero = [](const std::string& body) -> std::vector<u8> {
+            if (body.empty()) {
+                return {};
+            }
+            QImage img;
+            if (!img.loadFromData(reinterpret_cast<const uchar*>(body.data()),
+                                  static_cast<int>(body.size()))) {
+                return {};
+            }
+            if (img.width() < 720 || img.height() < 300) {
+                return {};
+            }
+            return std::vector<u8>(body.begin(), body.end());
+        };
+
+        // 1. Optional SteamGridDB Heroes API (covers all Nintendo & Switch 2 exclusives in 1080p/4K)
+        const std::string api_key = UISettings::values.steamgriddb_api_key.GetValue();
+        if (!api_key.empty() && !cancel.load()) {
+            const auto sgdb_get = [&](const std::string& path) {
+                return HttpGet(std::string{SgdbApiBase} + path, deadline, cancel, api_key);
+            };
+            const auto search =
+                sgdb_get("/search/autocomplete/" + UrlEncodePathSegment(search_name));
+            if (search.status == HttpStatus::Ok) {
+                const auto parsed = nlohmann::json::parse(search.body, nullptr, false);
+                if (!parsed.is_discarded() && parsed.is_object() && parsed.contains("data") &&
+                    parsed["data"].is_array() && !parsed["data"].empty() &&
+                    parsed["data"][0].is_object() && parsed["data"][0].contains("id") &&
+                    parsed["data"][0]["id"].is_number_integer()) {
+                    const int game_id = parsed["data"][0]["id"].get<int>();
+                    if (game_id > 0) {
+                        const auto heroes = sgdb_get(fmt::format("/heroes/game/{}", game_id));
+                        if (heroes.status == HttpStatus::Ok) {
+                            const auto hjson = nlohmann::json::parse(heroes.body, nullptr, false);
+                            if (!hjson.is_discarded() && hjson.is_object() &&
+                                hjson.contains("data") && hjson["data"].is_array()) {
+                                for (const auto& item : hjson["data"]) {
+                                    if (!item.is_object() || !item.contains("url") ||
+                                        !item["url"].is_string()) {
+                                        continue;
+                                    }
+                                    const auto img =
+                                        HttpGet(item["url"].get<std::string>(), deadline, cancel);
+                                    if (img.status == HttpStatus::Ok) {
+                                        auto valid = validate_hero(img.body);
+                                        if (!valid.empty()) {
+                                            return valid;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cancel.load()) {
+            return {};
+        }
+
+        // 2. Free Steam Store library_hero.jpg (1920x620 / 3840x1240 crisp hero art, no API key)
+        const std::string steam_url =
+            "https://store.steampowered.com/api/storesearch/?term=" + UrlEncode(search_name) +
+            "&l=english&cc=US";
+        const auto steam_res = HttpGet(steam_url, deadline, cancel);
+        if (steam_res.status == HttpStatus::Ok) {
+            const auto parsed = nlohmann::json::parse(steam_res.body, nullptr, false);
+            if (!parsed.is_discarded() && parsed.is_object() && parsed.contains("items") &&
+                parsed["items"].is_array()) {
+                int best_score = 0;
+                int best_appid = 0;
+                for (const auto& item : parsed["items"]) {
+                    if (!item.is_object() || !item.contains("name") || !item["name"].is_string() ||
+                        !item.contains("id") || !item["id"].is_number_integer()) {
+                        continue;
+                    }
+                    const int score =
+                        ScoreCandidateTitle(item["name"].get<std::string>(), search_name);
+                    if (score >= MinCandidateScore && score > best_score) {
+                        best_score = score;
+                        best_appid = item["id"].get<int>();
+                    }
+                }
+                if (best_appid > 0) {
+                    const std::string hero_url = fmt::format(
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/"
+                        "library_hero.jpg",
+                        best_appid);
+                    const auto img = HttpGet(hero_url, deadline, cancel);
+                    if (img.status == HttpStatus::Ok) {
+                        auto valid = validate_hero(img.body);
+                        if (!valid.empty()) {
+                            return valid;
+                        }
+                    }
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return {};
 }
 
 int IconSearch::ChooseIcon(const std::vector<std::vector<u8>>& choices) {

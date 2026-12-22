@@ -1,9 +1,9 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <iterator>
 
 #include "common/assert.h"
@@ -374,10 +374,14 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     case Maxwell::PrimitiveTopology::Patches:
         return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
-    case Maxwell::PrimitiveTopology::Polygon:
-        LOG_WARNING(Render_Vulkan, "Draw mode is Polygon with a polygon mode of lines should be a "
-                                   "single body and not a bunch of triangles.");
+    case Maxwell::PrimitiveTopology::Polygon: {
+        static std::atomic_flag warned{};
+        if (!warned.test_and_set(std::memory_order_relaxed)) {
+            LOG_WARNING(Render_Vulkan, "Draw mode is Polygon with a polygon mode of lines should "
+                                       "be a single body and not a bunch of triangles.");
+        }
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    }
     }
     UNIMPLEMENTED_MSG("Unimplemented topology={}", topology);
     return {};
@@ -891,4 +895,3 @@ VkSampleCountFlagBits MsaaMode(Tegra::Texture::MsaaMode msaa_mode) {
 }
 
 } // namespace Vulkan::MaxwellToVK
-

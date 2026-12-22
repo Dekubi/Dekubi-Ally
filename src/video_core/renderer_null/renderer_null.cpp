@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/frontend/emu_window.h"
@@ -28,4 +27,3 @@ std::vector<u8> RendererNull::GetAppletCaptureBuffer() {
 }
 
 } // namespace Null
-

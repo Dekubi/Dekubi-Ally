@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/svc.h"
@@ -23,4 +22,3 @@ Result CreateInterruptEvent64From32(Core::System& system, Handle* out_read_handl
 }
 
 } // namespace Kernel::Svc
-

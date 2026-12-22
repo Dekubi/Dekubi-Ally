@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "yuzu/util/export_log.h"
+#include "qt_common/config/uisettings.h"
 
 #include <thread>
 #include <utility>
@@ -9,12 +10,20 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHttpMultiPart>
+#include <QHttpPart>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -22,6 +31,8 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QTemporaryFile>
+#include <QTimer>
 #include <QUrl>
 #include <quazip.h>
 #include <quazipfile.h>
@@ -118,8 +129,10 @@ QString Gigabytes(u64 bytes) {
                                       'f', 1);
 }
 
+constexpr u64 OcarinaOfTimeId = 0x0400486024DEC000ULL;
+
 QString SystemSummary(const std::vector<VkDeviceInfo::Record>& vk_device_records,
-                      const QStringList& included) {
+                      const QStringList& included, u64 program_id = OcarinaOfTimeId) {
     QString text;
     text += QStringLiteral("Dekubi log export, made %1\n\n")
                 .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
@@ -201,12 +214,16 @@ QString SystemSummary(const std::vector<VkDeviceInfo::Record>& vk_device_records
                      QString::fromStdString(setting->Canonicalize()));
     }
 
-    // Ocarina's game-specific settings (right-click > Configure Game, a value with a clear button):
-    // they beat the global ones, the usual reason "my settings didn't apply" (2026-11-09).
-    text += QStringLiteral("\n== OoT game-specific settings (these beat the global ones) ==\n");
+    // The game's own settings (right-click > Configure Game, a value with a clear button): they
+    // beat the global ones, the usual reason "my settings didn't apply" (2026-11-09). OoT's for a
+    // manual export; the game that ran for a shared log (3.0.1).
+    const QString title_id =
+        QStringLiteral("%1").arg(program_id, 16, 16, QLatin1Char('0')).toUpper();
+    text += QStringLiteral("\n== Game-specific settings for %1 (these beat the global ones) ==\n")
+                .arg(title_id);
     {
         const auto game_ini = Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "custom" /
-                              "0400486024DEC000.ini";
+                              (title_id.toStdString() + ".ini");
         QFile file(QString::fromStdString(Common::FS::PathToUTF8String(game_ini)));
         QStringList overridden;
         if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -387,6 +404,248 @@ void Export(QWidget* parent, const std::vector<VkDeviceInfo::Record>& vk_device_
         "Your Windows user name and PC name are removed. Nothing else from your PC is in it."));
     box.setStandardButtons(QMessageBox::Ok);
     box.exec();
+}
+
+void SyncGameLogBackground(const std::vector<VkDeviceInfo::Record>& vk_device_records,
+                           u64 program_id, const QString& game_name, const QString& reason) {
+    // Only with the player's consent, and only to the log relay (which holds the Discord webhook
+    // as a secret, docs/log_relay/): no webhook or token is ever built into Dekubi. A yes from
+    // before 3.0.1 was given for Ocarina of Time only.
+    if (!UISettings::values.share_logs.GetValue() ||
+        (program_id != OcarinaOfTimeId && !UISettings::values.share_logs_all_asked.GetValue())) {
+        return;
+    }
+#ifndef DEKUBI_LOG_RELAY_URL
+#define DEKUBI_LOG_RELAY_URL ""
+#endif
+    const char* env_url = std::getenv("DEKUBI_LOG_RELAY_URL");
+    const QString webhook_url = (env_url && *env_url) ? QString::fromUtf8(env_url)
+                                                      : QStringLiteral(DEKUBI_LOG_RELAY_URL);
+    if (webhook_url.isEmpty()) {
+        return;
+    }
+
+    // Logging writes through a buffer: flush it so the zip has everything up to now.
+    Common::Log::Stop();
+
+    const QString log_dir = QString::fromStdString(
+        Common::FS::PathToUTF8String(Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir)));
+    const QString usual_path = QDir(log_dir).filePath(QStringLiteral(LOG_FILE));
+    const QString previous_path = usual_path + QStringLiteral(".old.txt");
+
+    bool usual_locked = false;
+    const auto session_file = Common::Log::FilePath(&usual_locked);
+    const QString current_path =
+        session_file.empty()
+            ? usual_path
+            : QString::fromStdString(Common::FS::PathToUTF8String(session_file));
+
+    const Scrubber scrubber;
+    QStringList included;
+    std::vector<std::pair<QString, QByteArray>> files;
+    const auto add_log = [&](const QString& source, const QString& name, const QString& what) {
+        qint64 size = 0;
+        const QString text = ReadLog(source, &size);
+        if (size == 0) {
+            return;
+        }
+        files.emplace_back(name, scrubber.Apply(text).toUtf8());
+        included << QStringLiteral("%1: %2 (%3 KB)").arg(name, what).arg((size + 1023) / 1024);
+    };
+
+    add_log(current_path, QStringLiteral("log-this-session.txt"),
+            QObject::tr("the log of this session"));
+
+    // 3.0.4: the run's summary for the website (only with the public-summary yes), read here from
+    // this session's log: the relay's Worker has too little CPU time to unzip and read MBs of log.
+    // The last run summary, with the game booted before it (a session can run several games).
+    QJsonObject run_summary;
+    if (UISettings::values.share_logs_public.GetValue()) {
+        qint64 session_size = 0;
+        const QString session_text = ReadLog(current_path, &session_size);
+        static const QRegularExpression boot_re(QStringLiteral(
+            R"(Booting game: ([0-9A-F]{16}) \| (.{1,100}?) \((?:64|32)-bit\))"));
+        // One raw string: a raw string ends only at )" so it can't be split across lines.
+        static const QRegularExpression run_re(QStringLiteral(R"(Run summary: (\d{1,9}) frames in (\d{1,7}) s, average ([\d.]{1,6}) fps, 1% low ([\d.]{1,6}) fps, 0\.1% low ([\d.]{1,6}) fps, longest frame ([\d.]{1,9}) ms, (\d{1,7}) frames over 100 ms)"));
+        QString booted_id;
+        QString booted_title;
+        for (const QString& line : session_text.split(QLatin1Char('\n'))) {
+            if (const auto boot = boot_re.match(line); boot.hasMatch()) {
+                booted_id = boot.captured(1);
+                booted_title = boot.captured(2);
+            } else if (const auto run = run_re.match(line); run.hasMatch() && !booted_id.isEmpty()) {
+                static const QRegularExpression version_re(QStringLiteral(R"(\d+(?:\.\d+){0,2})"));
+                const QString version = version_re
+                    .match(QString::fromStdString(QtCommon::BuildVersionString()))
+                    .captured(0);
+                QJsonObject summary;
+                summary[QStringLiteral("titleId")] = booted_id;
+                summary[QStringLiteral("gameTitle")] = scrubber.Apply(booted_title);
+                summary[QStringLiteral("build")] = QString(QStringLiteral("v") + version);
+#ifdef _WIN32
+                summary[QStringLiteral("platform")] = QStringLiteral("windows");
+#else
+                summary[QStringLiteral("platform")] = QStringLiteral("linux");
+#endif
+                summary[QStringLiteral("gpu")] =
+                    vk_device_records.empty()
+                        ? QString{}
+                        : scrubber.Apply(QString::fromStdString(vk_device_records[0].name));
+                const char* const keys[] = {"frames", "seconds", "avg", "low1", "low01",
+                                            "longestMs", "over100"};
+                for (int i = 0; i < 7; ++i) {
+                    summary[QLatin1String(keys[i])] = run.captured(i + 1).toDouble();
+                }
+                run_summary = summary; // the last pair wins
+            }
+        }
+    }
+    if (usual_locked) {
+        add_log(usual_path, QStringLiteral("log-stuck-process.txt"),
+                QObject::tr("the log of a Dekubi that was still running when this one started"));
+        included << QStringLiteral(
+            "WARNING: another dekubi.exe was still running when this session started.");
+    } else {
+        add_log(previous_path, QStringLiteral("log-previous-session.txt"),
+                QObject::tr("the log of the session before"));
+    }
+    included.prepend(QStringLiteral("system-info.txt: this summary"));
+    files.emplace(files.begin(), QStringLiteral("system-info.txt"),
+                  scrubber.Apply(SystemSummary(vk_device_records, included, program_id)).toUtf8());
+
+    // Write zip to a temporary file
+    QTemporaryFile temp_zip(QDir::tempPath() + QStringLiteral("/dekubi_log_XXXXXX.zip"));
+    if (!temp_zip.open()) {
+        return;
+    }
+    const QString temp_path = temp_zip.fileName();
+    temp_zip.close();
+
+    bool ok = false;
+    {
+        QuaZip zip(temp_path);
+        if (zip.open(QuaZip::mdCreate)) {
+            ok = true;
+            for (const auto& [name, data] : files) {
+                ok = ok && AddFile(zip, name, data);
+            }
+            zip.close();
+            ok = ok && zip.getZipError() == ZIP_OK;
+        }
+    }
+
+    if (!ok) {
+        QFile::remove(temp_path);
+        return;
+    }
+
+    QByteArray zip_bytes;
+    {
+        QFile file(temp_path);
+        if (file.open(QIODevice::ReadOnly)) {
+            zip_bytes = file.readAll();
+            file.close();
+        }
+    }
+    QFile::remove(temp_path);
+
+    if (zip_bytes.isEmpty() || zip_bytes.size() > 20 * 1024 * 1024) {
+        return;
+    }
+
+    const QString timestamp =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmmss"));
+    const QString title_id =
+        QStringLiteral("%1").arg(program_id, 16, 16, QLatin1Char('0')).toUpper();
+    const QString zip_filename = QStringLiteral("Dekubi-Log-%1-%2.zip").arg(title_id, timestamp);
+
+#ifdef ARCHITECTURE_x86_64
+    const auto& caps = Common::g_cpu_caps;
+    const QString cpu = QString::fromUtf8(caps.cpu_string).trimmed();
+#else
+    const QString cpu = QStringLiteral("Unknown CPU");
+#endif
+    QString gpu_info = QStringLiteral("Unknown GPU");
+    if (!vk_device_records.empty()) {
+        gpu_info = QString::fromStdString(vk_device_records[0].name);
+    }
+
+    const QString event_reason = reason.isEmpty() ? QStringLiteral("Session Finished") : reason;
+
+    const QString content = QStringLiteral(
+        "🎮 **Dekubi Ally — Automated Play Session Log**\n"
+        "• **Game:** %7 (`%8`)\n"
+        "• **Event:** %1\n"
+        "• **Time:** `%2`\n"
+        "• **CPU:** `%3`\n"
+        "• **GPU:** `%4`\n"
+        "• **Archive:** `%5` (%6 KB)\n"
+        "*(Windows username and PC name anonymized)*")
+        .arg(event_reason, timestamp, scrubber.Apply(cpu), scrubber.Apply(gpu_info), zip_filename)
+        .arg((zip_bytes.size() + 1023) / 1024)
+        .arg(game_name.isEmpty() ? QStringLiteral("Unknown game") : scrubber.Apply(game_name),
+             title_id);
+
+    QJsonObject json_obj;
+    json_obj[QStringLiteral("content")] = content;
+    const QByteArray json_data = QJsonDocument(json_obj).toJson(QJsonDocument::Compact);
+
+    auto* multi_part = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+
+    QHttpPart json_part;
+    json_part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                        QVariant(QStringLiteral("form-data; name=\"payload_json\"")));
+    json_part.setHeader(QNetworkRequest::ContentTypeHeader,
+                        QVariant(QStringLiteral("application/json")));
+    json_part.setBody(json_data);
+    multi_part->append(json_part);
+
+    // 3.0.2: the relay publishes an anonymous summary only if the player agreed to that wording.
+    if (UISettings::values.share_logs_public.GetValue()) {
+        QHttpPart public_part;
+        public_part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                              QVariant(QStringLiteral("form-data; name=\"dekubi_public\"")));
+        public_part.setBody(QByteArrayLiteral("1"));
+        multi_part->append(public_part);
+        if (!run_summary.isEmpty()) {
+            QHttpPart summary_part;
+            summary_part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                                   QVariant(QStringLiteral("form-data; name=\"dekubi_summary\"")));
+            summary_part.setBody(QJsonDocument(run_summary).toJson(QJsonDocument::Compact));
+            multi_part->append(summary_part);
+        }
+    }
+
+    QHttpPart file_part;
+    file_part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                        QVariant(QStringLiteral("form-data; name=\"files[0]\"; filename=\"%1\"").arg(zip_filename)));
+    file_part.setHeader(QNetworkRequest::ContentTypeHeader,
+                        QVariant(QStringLiteral("application/zip")));
+    file_part.setBody(zip_bytes);
+    multi_part->append(file_part);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request{QUrl{webhook_url}};
+    request.setRawHeader("User-Agent", "Dekubi-Ally/1.1.7");
+
+    auto* reply = manager.post(request, multi_part);
+    multi_part->setParent(reply);
+
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(reply, &QNetworkReply::errorOccurred, &loop, &QEventLoop::quit);
+    QObject::connect(&timeout, &QTimer::timeout, [&] {
+        reply->abort();
+        loop.quit();
+    });
+
+    timeout.start(4000);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+
+    reply->deleteLater();
 }
 
 } // namespace ExportLog

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -16,7 +15,7 @@
 namespace Service::AM::Frontend {
 
 enum class MiiEditAppletVersion : s32 {
-    Version3 = 0x3, // 1.1.0 - 10.1.1
+    Version3 = 0x3, // 1.0.0 - 10.1.1
     Version4 = 0x4, // 10.2.0+
 };
 
@@ -84,4 +83,3 @@ static_assert(sizeof(MiiEditAppletOutputForCharInfoEditing) == 0x80,
               "MiiEditAppletOutputForCharInfoEditing has incorrect size.");
 
 } // namespace Service::AM::Frontend
-

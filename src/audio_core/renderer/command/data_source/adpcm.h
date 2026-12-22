@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -118,4 +117,3 @@ struct AdpcmDataSourceVersion2Command : ICommand {
 };
 
 } // namespace AudioCore::Renderer
-

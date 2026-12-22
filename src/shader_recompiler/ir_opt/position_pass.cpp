@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <boost/container/small_vector.hpp>
@@ -226,4 +225,3 @@ void BlitConstantsPass(Environment& env, IR::Program& program) {
 }
 
 } // namespace Shader::Optimization
-

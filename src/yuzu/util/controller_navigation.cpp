@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/settings_input.h"
@@ -72,6 +72,12 @@ void ControllerNavigation::ControllerUpdateButton() {
     case Core::HID::NpadStyleIndex::GameCube:
         TriggerButton(Settings::NativeButton::A, Qt::Key_Enter);
         TriggerButton(Settings::NativeButton::B, Qt::Key_Escape);
+        TriggerButton(Settings::NativeButton::X, Qt::Key_Menu);
+        TriggerButton(Settings::NativeButton::Y, Qt::Key_F2);
+        TriggerButton(Settings::NativeButton::L, Qt::Key_PageUp);
+        TriggerButton(Settings::NativeButton::R, Qt::Key_PageDown);
+        TriggerButton(Settings::NativeButton::ZL, Qt::Key_PageUp);
+        TriggerButton(Settings::NativeButton::ZR, Qt::Key_PageDown);
         TriggerButton(Settings::NativeButton::DDown, Qt::Key_Down);
         TriggerButton(Settings::NativeButton::DLeft, Qt::Key_Left);
         TriggerButton(Settings::NativeButton::DRight, Qt::Key_Right);
@@ -93,7 +99,7 @@ void ControllerNavigation::ControllerUpdateButton() {
 void ControllerNavigation::ControllerUpdateStick() {
     const auto controller_type = player1_controller->GetNpadStyleIndex();
     const auto& player1_sticks = player1_controller->GetSticksValues();
-    const auto& handheld_sticks = player1_controller->GetSticksValues();
+    const auto& handheld_sticks = handheld_controller->GetSticksValues();
     bool update = false;
 
     for (std::size_t i = 0; i < player1_sticks.size(); ++i) {

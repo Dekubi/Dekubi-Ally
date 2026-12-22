@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -24,4 +23,3 @@ Symbols GetSymbols(std::span<const u8> data, bool is_64 = true);
 std::optional<std::string> GetSymbolName(const Symbols& symbols, VAddr addr);
 
 } // namespace Core::Symbols
-

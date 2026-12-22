@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -14,7 +13,7 @@
 namespace Common::FS {
 
 enum class EdenPath {
-    EdenDir,        // Where dekubi stores its data.
+    EdenDir,        // Where yuzu stores its data.
     AmiiboDir,      // Where Amiibo backups are stored.
     CacheDir,       // Where cached filesystem data is stored.
     ConfigDir,      // Where config files are stored.
@@ -23,13 +22,12 @@ enum class EdenPath {
     KeysDir,        // Where key files are stored.
     LoadDir,        // Where cheat/mod files are stored.
     LogDir,         // Where log files are stored.
-    LosslessDir,    // Where the user-supplied Lossless Scaling library is stored.
     NANDDir,        // Where the emulated NAND is stored.
     PlayTimeDir,    // Where play time data is stored.
     PostPresetDir,
     PostShaderDir,  // Where user post-processing shaders are stored.
     SaveDir,        // Where save data is stored.
-    ScreenshotsDir, // Where dekubi screenshots are stored.
+    ScreenshotsDir, // Where yuzu screenshots are stored.
     SDMCDir,        // Where the emulated SDMC is stored.
     ShaderDir,      // Where shaders are stored.
     TASDir,         // Where TAS scripts are stored.
@@ -37,6 +35,7 @@ enum class EdenPath {
     StreamlineDir,  // Where the user-supplied NVIDIA Streamline loader is stored.
     FidelityFxDir,  // Where AMD's FidelityFX runtime (FSR 4) is downloaded.
     XessDir,        // Where Intel XeSS runtime and libraries are stored.
+    LosslessDir,    // Where Lossless Scaling frame generation runtime is stored.
 };
 
 // migration/compat dirs
@@ -280,7 +279,7 @@ void SetAppDirectory(const std::string& app_directory);
 void SetEdenPath(EdenPath eden_path, const std::filesystem::path& new_path);
 
 /**
- * Creates all necessary Eden paths in the filesystem.
+ * Creates all necessary Fritchii paths in the filesystem.
  */
 void CreateEdenPaths();
 
@@ -322,14 +321,14 @@ void SetEdenPath(EdenPath eden_path, const Path& new_path) {
 [[nodiscard]] std::filesystem::path GetHomeDirectory();
 
 /**
- * Gets the relevant paths for dekubi to store its data based on the given XDG environment variable.
+ * Gets the relevant paths for Fritchii to store its data based on the given XDG environment variable.
  * See https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html
  * Defaults to $HOME/.local/share for main application data,
  * $HOME/.cache for cached data, and $HOME/.config for configuration files.
  *
  * @param env_name XDG environment variable name
  *
- * @returns The path where dekubi should store its data.
+ * @returns The path where Fritchii should store its data.
  */
 [[nodiscard]] std::filesystem::path GetDataDirectory(const std::string& env_name);
 
@@ -388,7 +387,3 @@ enum class DirectorySeparator {
 }
 
 } // namespace Common::FS
-
-
-
-

@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/glasm/emit_glasm_instructions.h"
@@ -15,4 +14,3 @@ void EmitDemoteToHelperInvocation(EmitContext& ctx) {
 }
 
 } // namespace Shader::Backend::GLASM
-

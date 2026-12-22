@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -54,21 +53,21 @@ enum class CaCertificateId : s32 {
     USERTrustEccCertificationAuthority = 1036,  // [10.1.0+]
     COMODORsaCertificationAuthority = 1037,     // [10.1.0+]
     COMODOEccCertificationAuthority = 1038,     // [10.1.0+]
-    AmazonRootCA2 = 1039,  // [11.1.0+]
-    AmazonRootCA3 = 1040,  // [11.1.0+]
-    AmazonRootCA4 = 1041,  // [11.1.0+]
-    DigiCertAssuredIDRootG3 = 1042,  // [11.1.0+]
-    DigiCertGlobalRootG3 = 1043,     // [11.1.0+]
-    DigiCertTrustedRootG4 = 1044,    // [11.1.0+]
-    EntrustRootCertificationAuthorityEC1 = 1045,  // [11.1.0+]
-    EntrustRootCertificationAuthorityG4 = 1046,   // [11.1.0+]
-    GlobalSignECCRootCAR4 = 1047,  // [11.1.0+]
-    GlobalSignECCRootCAR5 = 1048,  // [11.1.0+]
-    GlobalSignECCRootCAR6 = 1049,  // [11.1.0+]
-    GTSRootR1 = 1050,  // [11.1.0+]
-    GTSRootR2 = 1051,  // [11.1.0+]
-    GTSRootR3 = 1052,  // [11.1.0+]
-    GTSRootR4 = 1053,  // [11.1.0+]
+    AmazonRootCA2 = 1039,  // [11.0.0+]
+    AmazonRootCA3 = 1040,  // [11.0.0+]
+    AmazonRootCA4 = 1041,  // [11.0.0+]
+    DigiCertAssuredIDRootG3 = 1042,  // [11.0.0+]
+    DigiCertGlobalRootG3 = 1043,     // [11.0.0+]
+    DigiCertTrustedRootG4 = 1044,    // [11.0.0+]
+    EntrustRootCertificationAuthorityEC1 = 1045,  // [11.0.0+]
+    EntrustRootCertificationAuthorityG4 = 1046,   // [11.0.0+]
+    GlobalSignECCRootCAR4 = 1047,  // [11.0.0+]
+    GlobalSignECCRootCAR5 = 1048,  // [11.0.0+]
+    GlobalSignECCRootCAR6 = 1049,  // [11.0.0+]
+    GTSRootR1 = 1050,  // [11.0.0+]
+    GTSRootR2 = 1051,  // [11.0.0+]
+    GTSRootR3 = 1052,  // [11.0.0+]
+    GTSRootR4 = 1053,  // [11.0.0+]
     SecurityCommunicationRootCA = 1054,  // [12.0.0+]
     GlobalSignRootE4 = 1055,  // [15.0.0+]
     GlobalSignRootR4 = 1056,  // [15.0.0+]

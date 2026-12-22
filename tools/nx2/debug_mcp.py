@@ -199,6 +199,40 @@ TOOLS = [
         },
     },
     {
+        "name": "write_memory",
+        "description": "Writes hex bytes (memory order) to the application's guest memory at "
+                       "address. For tests and the mod menu's values; the game sees the new "
+                       "bytes at once.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "address": {"type": ["string", "integer"]},
+                "hex": {"type": "string"},
+            },
+            "required": ["address", "hex"],
+        },
+    },
+    {
+        "name": "scan_memory",
+        "description": "Cheat-finder scan of the heap. action 'start' keeps every aligned value "
+                       "of size (1, 2, 4, 8) and type ('int' or 'float') equal to value; 'next' "
+                       "keeps those that now equal value (mode 'eq') or that 'changed', stayed "
+                       "'unchanged', 'decreased' or 'increased' since the last step; 'list' shows "
+                       "them. Returns the count and the first 'show' addresses with values.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["start", "next", "list"]},
+                "size": {"type": "integer", "enum": [1, 2, 4, 8]},
+                "type": {"type": "string", "enum": ["int", "float"]},
+                "value": {"type": "number"},
+                "mode": {"type": "string",
+                         "enum": ["eq", "changed", "unchanged", "decreased", "increased"]},
+                "show": {"type": "integer", "minimum": 0, "maximum": 1024},
+            },
+        },
+    },
+    {
         "name": "read_gpu_memory",
         "description": "Reads up to 64 KiB of GPU virtual memory (e.g. query report and semaphore "
                        "buffers the game reads back) at the next frame end, as the GPU sees it, "

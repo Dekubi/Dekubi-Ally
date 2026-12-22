@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/alignment.h"
@@ -68,4 +67,3 @@ size_t HierarchicalSha256Storage::Read(u8* buffer, size_t size, size_t offset) c
 }
 
 } // namespace FileSys
-

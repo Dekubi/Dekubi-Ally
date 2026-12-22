@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
@@ -78,4 +77,3 @@ void SetupDirtyFlags(Maxwell3D::DirtyState::Tables& tables) {
 }
 
 } // namespace VideoCommon::Dirty
-

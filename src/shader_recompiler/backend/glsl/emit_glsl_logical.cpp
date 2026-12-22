@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/glsl/emit_glsl_instructions.h"
@@ -23,4 +22,3 @@ void EmitLogicalNot(EmitContext& ctx, IR::Inst& inst, std::string_view value) {
     ctx.AddU1("{}=!{};", inst, value);
 }
 } // namespace Shader::Backend::GLSL
-

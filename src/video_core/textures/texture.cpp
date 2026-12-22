@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
@@ -76,4 +75,3 @@ size_t std::hash<TICEntry>::operator()(const TICEntry& tic) const noexcept {
 size_t std::hash<TSCEntry>::operator()(const TSCEntry& tsc) const noexcept {
     return Common::CityHash64(reinterpret_cast<const char*>(&tsc), sizeof tsc);
 }
-

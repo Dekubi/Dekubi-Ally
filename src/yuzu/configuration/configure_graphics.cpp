@@ -4,12 +4,16 @@
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
 #include <functional>
+#include <set>
 #include <vector>
 #include <QBoxLayout>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
@@ -41,10 +45,23 @@
 #include "yuzu/configuration/intel_xess_panel.h"
 #include "yuzu/configuration/nvidia_dlss_panel.h"
 #include "yuzu/configuration/shared_widget.h"
+#include "yuzu/fritchii/max_resolution.h"
 
 #ifdef HAS_RESHADE
 #include "yuzu/configuration/configure_post_processing.h"
 #endif
+
+namespace {
+QString HeightName(u32 height) {
+    if (height == 2160) {
+        return QStringLiteral("4K");
+    }
+    if (height == 4320) {
+        return QStringLiteral("8K");
+    }
+    return QStringLiteral("%1p").arg(height);
+}
+} // namespace
 
 ConfigureGraphics::ConfigureGraphics(
     const Core::System& system_, std::vector<VkDeviceInfo::Record>& records_,
@@ -226,7 +243,6 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
     std::map<u32, QWidget*> hold_graphics;
     std::vector<QWidget*> hold_api;
     QCheckBox* frame_gen_checkbox = nullptr;
-    QCheckBox* nvidia_dlss_checkbox = nullptr;
 
     for (const auto setting : Settings::values.linkage.by_category[Settings::Category::Renderer]) {
 #ifndef HAS_RESHADE
@@ -234,7 +250,8 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
             continue;
         }
 #endif
-        if (setting->Id() == Settings::values.nvidia_dlss_version.Id()) {
+        if (setting->Id() == Settings::values.nvidia_dlss_version.Id() ||
+            setting->Id() == Settings::values.nvidia_dlss.Id()) {
             continue;
         }
 #ifndef EGLANTINE_STREAMLINE
@@ -267,12 +284,6 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
         if (!widget->Valid()) {
             widget->deleteLater();
             continue;
-        }
-
-        if (nvidia_dlss_checkbox && (setting->Id() == Settings::values.nvidia_dlss_quality.Id() ||
-                                     setting->Id() == Settings::values.nvidia_dlss_preset.Id())) {
-            widget->setVisible(nvidia_dlss_checkbox->isChecked());
-            connect(nvidia_dlss_checkbox, &QCheckBox::toggled, widget, &QWidget::setVisible);
         }
 
         if (setting->Id() == Settings::values.renderer_backend.Id()) {
@@ -351,17 +362,26 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
             if (resolution_combobox != nullptr) {
                 connect(resolution_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged),
                         this, [this](int) { UpdateWindowFilterNote(); });
-                // Filter rows outside 360p - 8K unless currently selected
+                // Rows named by the handheld picture (a 720p screen): 0.5x 360p, 1x 720p,
+                // 1.5x 1080p, 2x 1440p, 3x 2160p. The scaler multiplies by n / 2^k, so 240p and
+                // 480p (1/3, 2/3) can't be offered. Other rows stay hidden unless selected.
                 if (auto* view = qobject_cast<QListView*>(resolution_combobox->view())) {
+                    static constexpr std::array<u32, 5> offered{360, 720, 1080, 1440, 2160};
                     for (int r = 0; r < resolution_combobox->count(); ++r) {
                         Settings::ResolutionScalingInfo info{};
                         Settings::TranslateResolutionInfo(
                             static_cast<Settings::ResolutionSetup>(
                                 resolution_combobox->itemData(r).toUInt()),
                             info);
+                        const u32 handheld = 720U * info.up_scale >> info.down_shift;
                         const u32 docked = 1080U * info.up_scale >> info.down_shift;
-                        view->setRowHidden(r, (docked < 360 || docked > 4320) &&
-                                                    r != resolution_combobox->currentIndex());
+                        const bool shown = std::find(offered.begin(), offered.end(), handheld) !=
+                                           offered.end();
+                        view->setRowHidden(r, !shown && r != resolution_combobox->currentIndex());
+                        // Docked the same scale is 1.5x taller: say so, so "1080p" on a docked
+                        // PC isn't mistaken for 1080p (it is 1620p there).
+                        resolution_combobox->setItemText(
+                            r, tr("%1p (%2p docked)").arg(handheld).arg(docked));
                     }
                 }
             }
@@ -383,40 +403,40 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
 
             hold_graphics.emplace(setting->Id(), widget);
 #endif
-#ifdef EGLANTINE_STREAMLINE
-        } else if (setting->Id() == Settings::values.nvidia_dlss.Id()) {
-            nvidia_dlss_checkbox = widget->checkbox;
-            // NVIDIA's files and a download button under the checkbox.
-            QWidget* group = new QWidget(this);
-            QVBoxLayout* group_layout = new QVBoxLayout(group);
-            group_layout->setContentsMargins(0, 0, 0, 0);
-            group_layout->setSpacing(2);
-            group_layout->addWidget(widget);
-            NvidiaDlssPanel* panel = new NvidiaDlssPanel(group);
-            group_layout->addWidget(panel);
-            panel->setVisible(widget->checkbox->isChecked());
-            connect(widget->checkbox, &QCheckBox::toggled, panel, &QWidget::setVisible);
-            hold_graphics.emplace(setting->Id(), group);
-#endif
         } else if (setting->Id() == Settings::values.oot_anti_aliasing.Id() &&
                    widget->combobox != nullptr) {
-            // AMD FSR 4 is offered only for GPUs it runs on; AMD's files and a download button sit
-            // under the choice while it's picked.
+            // Upscaler-specific panels sit directly underneath the Upscaler dropdown.
             QWidget* group = new QWidget(this);
             QVBoxLayout* group_layout = new QVBoxLayout(group);
             group_layout->setContentsMargins(0, 0, 0, 0);
-            group_layout->setSpacing(2);
+            group_layout->setSpacing(4);
             group_layout->addWidget(widget);
             oot_aa_combobox = widget->combobox;
+            upscaler_common_container = new QWidget(group);
+            QVBoxLayout* upscaler_common_layout = new QVBoxLayout(upscaler_common_container);
+            upscaler_common_layout->setContentsMargins(12, 4, 0, 4);
+            upscaler_common_layout->setSpacing(6);
+            group_layout->addWidget(upscaler_common_container);
+#ifdef EGLANTINE_STREAMLINE
+            dlss_settings_container = new QWidget(group);
+            QVBoxLayout* dlss_layout = new QVBoxLayout(dlss_settings_container);
+            dlss_layout->setContentsMargins(12, 4, 0, 4);
+            dlss_layout->setSpacing(6);
+            nvidia_dlss_panel = new NvidiaDlssPanel(dlss_settings_container);
+            dlss_layout->addWidget(nvidia_dlss_panel);
+            group_layout->addWidget(dlss_settings_container);
+#endif
             amd_fsr4_panel = new AmdFsr4Panel(group);
             group_layout->addWidget(amd_fsr4_panel);
             intel_xess_panel = new IntelXessPanel(group);
             group_layout->addWidget(intel_xess_panel);
             connect(oot_aa_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                     [this](int) {
+                        UpdateDlssVisibility();
                         UpdateAmdFsr4Visibility();
                         UpdateIntelXessVisibility();
                     });
+            UpdateDlssVisibility();
             hold_graphics.emplace(setting->Id(), group);
         } else if (setting->Id() == Settings::values.frame_gen.Id()) {
             frame_gen_checkbox = widget->checkbox;
@@ -426,22 +446,149 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
         }
     }
 
-    for (const auto& [id, widget] : hold_graphics) {
-        graphics_layout.addWidget(widget);
+    // Max Resolution widget (1:1 with Fritchii)
+    QWidget* max_res_widget = new QWidget(this);
+    QHBoxLayout* max_res_layout = new QHBoxLayout(max_res_widget);
+    max_res_layout->setContentsMargins(0, 0, 0, 0);
+    QLabel* max_res_label = new QLabel(tr("Max Resolution:"), max_res_widget);
+    max_res_label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    max_res_combobox = new QComboBox(max_res_widget);
+    max_res_combobox->addItem(tr("Off (up to 1080p)"), false);
+    max_res_combobox->addItem(tr("On (1440p)"), true);
+    max_res_combobox->setCurrentIndex(FritchiiMaxResolution::Saved() ? 1 : 0);
+    max_res_combobox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    max_res_combobox->setMinimumWidth(160);
+    max_res_layout->addWidget(max_res_label);
+    max_res_layout->addWidget(max_res_combobox);
+
+    connect(max_res_combobox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { UpdateWindowFilterNote(); });
+
+    apply_funcs.push_back([this](bool) {
+        if (max_res_combobox) {
+            FritchiiMaxResolution::Save(max_res_combobox->currentIndex() == 1);
+        }
+    });
+
+    // 1:1 Fritchii Graphics layout ordering
+    const std::vector<u32> primary_order = {
+        Settings::values.resolution_setup.Id(),
+        // max_res_widget inserted here
+        Settings::values.oot_anti_aliasing.Id(),
+        Settings::values.vsync_mode.Id(),
+        Settings::values.scaling_filter.Id(),
+        Settings::values.game_dlss_network.Id(),
+        Settings::values.fsr_sharpening_slider.Id(),
+        Settings::values.aspect_ratio.Id(),
+        Settings::values.anti_aliasing.Id(),
+        Settings::values.oot_movie_upscale.Id(),
+#ifdef HAS_RESHADE
+        Settings::values.post_shader_enabled.Id(),
+#endif
+        Settings::values.use_asynchronous_gpu_emulation.Id(),
+        Settings::values.fullscreen_mode.Id(),
+    };
+
+    std::set<u32> placed_ids;
+
+    for (const u32 id : primary_order) {
+        if (id == Settings::values.oot_anti_aliasing.Id()) {
+            graphics_layout.addWidget(max_res_widget);
+        }
+        if (const auto it = hold_graphics.find(id); it != hold_graphics.end()) {
+            graphics_layout.addWidget(it->second);
+            placed_ids.insert(id);
+        }
     }
 
-    // Hide rather than disable, a disabled widget would read as using the global value
-    if (frame_gen_checkbox != nullptr) {
-        for (const u32 id : {Settings::values.frame_gen_type.Id(),
-                             Settings::values.frame_gen_multiplier.Id(),
-                             Settings::values.frame_gen_target_rate.Id(),
-                             Settings::values.frame_gen_flow_scale_auto.Id(),
-                             Settings::values.frame_gen_flow_scale.Id(),
-                             Settings::values.frame_gen_queue_target.Id()}) {
+    // Place shared upscaler quality/sharpness/resolution controls under Upscaler for all temporal
+    // upscalers (DLSS, PSSR / FSR 4 INT8, Intel XeSS, AMD FSR 4, AMD FSR 3.1).
+    if (upscaler_common_container != nullptr) {
+        auto* common_layout = qobject_cast<QVBoxLayout*>(upscaler_common_container->layout());
+        const std::vector<u32> common_sub_order = {
+            Settings::values.nvidia_dlss_quality.Id(),
+            Settings::values.oot_texture_sharpness.Id(),
+            Settings::values.oot_lod_bias_custom.Id(),
+            Settings::values.oot_upscale_output.Id(),
+            Settings::values.oot_render_height.Id(),
+        };
+        for (const u32 id : common_sub_order) {
             if (const auto it = hold_graphics.find(id); it != hold_graphics.end()) {
-                it->second->setVisible(frame_gen_checkbox->isChecked());
-                connect(frame_gen_checkbox, &QCheckBox::toggled, it->second, &QWidget::setVisible);
+                if (common_layout != nullptr) {
+                    common_layout->addWidget(it->second);
+                }
+                placed_ids.insert(id);
             }
+        }
+    }
+
+    // Place DLSS-specific tuning controls inside the DLSS container under Upscaler
+#ifdef EGLANTINE_STREAMLINE
+    if (dlss_settings_container != nullptr) {
+        auto* dlss_layout = qobject_cast<QVBoxLayout*>(dlss_settings_container->layout());
+        const std::vector<u32> dlss_sub_order = {
+            Settings::values.nvidia_dlss_preset.Id(),
+            Settings::values.oot_dlss_jitter.Id(),
+        };
+        for (const u32 id : dlss_sub_order) {
+            if (const auto it = hold_graphics.find(id); it != hold_graphics.end()) {
+                if (dlss_layout != nullptr) {
+                    dlss_layout->addWidget(it->second);
+                }
+                placed_ids.insert(id);
+            }
+        }
+    }
+#endif
+
+    // Dekubi Frame Generation Suite (DLSS-G, LSFG, XeSS-FG, FSR 3.1, ANR-FG)
+    auto* fg_group = new QGroupBox(tr("Frame Generation (DLSS-G, LSFG, XeSS-FG, FSR 3.1, ANR-FG)"), this);
+    auto* fg_layout = new QVBoxLayout(fg_group);
+    fg_layout->setContentsMargins(14, 12, 14, 12);
+    fg_layout->setSpacing(8);
+
+    const std::vector<u32> frame_gen_order = {
+        Settings::values.frame_gen.Id(),
+        Settings::values.frame_gen_type.Id(),
+        Settings::values.frame_gen_multiplier.Id(),
+        Settings::values.frame_gen_target_rate.Id(),
+        Settings::values.frame_gen_flow_scale_auto.Id(),
+        Settings::values.frame_gen_flow_scale.Id(),
+        Settings::values.frame_gen_queue_target.Id(),
+    };
+
+    std::vector<QWidget*> fg_setting_widgets;
+    for (const u32 id : frame_gen_order) {
+        if (const auto it = hold_graphics.find(id); it != hold_graphics.end()) {
+            fg_layout->addWidget(it->second);
+            placed_ids.insert(id);
+            if (id != Settings::values.frame_gen.Id()) {
+                fg_setting_widgets.push_back(it->second);
+            }
+        }
+    }
+    graphics_layout.addWidget(fg_group);
+
+    // Keep Frame Gen options visible inside the group, enable/disable when toggled
+    if (frame_gen_checkbox != nullptr) {
+        const auto update_fg_enabled = [fg_setting_widgets](bool checked) {
+            for (auto* widget : fg_setting_widgets) {
+                if (widget != nullptr) {
+                    widget->setEnabled(checked);
+                }
+            }
+        };
+        update_fg_enabled(frame_gen_checkbox->isChecked());
+        connect(frame_gen_checkbox, &QCheckBox::toggled, this, update_fg_enabled);
+    }
+
+    if (ui->bg_widget) {
+        graphics_layout.addWidget(ui->bg_widget);
+    }
+
+    for (const auto& [id, widget] : hold_graphics) {
+        if (placed_ids.find(id) == placed_ids.end()) {
+            graphics_layout.addWidget(widget);
         }
     }
 
@@ -534,6 +681,15 @@ void ConfigureGraphics::ApplyConfiguration() {
 
     UpdateVsyncSetting();
 
+    if (oot_aa_combobox) {
+        const auto val = static_cast<Settings::OotAntiAliasing>(
+            oot_aa_combobox->currentData().toUInt());
+        if (val == Settings::OotAntiAliasing::Dlss) {
+            Settings::values.nvidia_dlss.SetValue(true);
+            Settings::values.game_dlss_network.SetValue(true);
+        }
+    }
+
     Settings::RefreshNvidiaDlssRuntimeSettings();
 
     Settings::values.vulkan_device.SetGlobal(true);
@@ -594,8 +750,35 @@ void ConfigureGraphics::UpdateAPILayout() {
     if (is_vulkan && int(vulkan_device) < vulkan_device_combobox->count()) {
         vulkan_device_combobox->setCurrentIndex(vulkan_device);
     }
+    UpdateDlssVisibility();
     UpdateAmdFsr4Visibility();
     UpdateIntelXessVisibility();
+}
+
+void ConfigureGraphics::UpdateDlssVisibility() {
+    if (oot_aa_combobox == nullptr) {
+        return;
+    }
+    const auto picked = static_cast<Settings::OotAntiAliasing>(
+        oot_aa_combobox->currentData().toUInt());
+    const bool any_upscaler = picked == Settings::OotAntiAliasing::Dlss ||
+                              picked == Settings::OotAntiAliasing::Pssr ||
+                              picked == Settings::OotAntiAliasing::Xess ||
+                              picked == Settings::OotAntiAliasing::Fsr4 ||
+                              picked == Settings::OotAntiAliasing::Fsr3;
+    if (upscaler_common_container != nullptr) {
+        upscaler_common_container->setVisible(any_upscaler);
+    }
+#ifdef EGLANTINE_STREAMLINE
+    if (dlss_settings_container == nullptr) {
+        return;
+    }
+    const bool dlss_picked = picked == Settings::OotAntiAliasing::Dlss;
+    dlss_settings_container->setVisible(dlss_picked);
+    if (dlss_picked && nvidia_dlss_panel != nullptr) {
+        nvidia_dlss_panel->Refresh();
+    }
+#endif
 }
 
 void ConfigureGraphics::UpdateAmdFsr4Visibility() {
@@ -614,12 +797,14 @@ void ConfigureGraphics::UpdateAmdFsr4Visibility() {
     const int fsr4_row =
         oot_aa_combobox->findData(static_cast<u32>(Settings::OotAntiAliasing::Fsr4));
     const bool fsr4_picked = fsr4_row >= 0 && oot_aa_combobox->currentIndex() == fsr4_row;
-    // Hiding the row keeps the combobox's rows in step with the setting's values. A saved FSR 4
-    // choice on another GPU stays visible (FSR 3.1 runs in its place).
+    // Keep AMD FSR 4 / Redstone always selectable on all hardware
     if (auto* view = qobject_cast<QListView*>(oot_aa_combobox->view()); view && fsr4_row >= 0) {
-        view->setRowHidden(fsr4_row, !capable && !fsr4_picked);
+        view->setRowHidden(fsr4_row, false);
     }
-    amd_fsr4_panel->setVisible(capable && fsr4_picked);
+    amd_fsr4_panel->setVisible(fsr4_picked);
+    if (fsr4_picked) {
+        amd_fsr4_panel->Refresh();
+    }
 }
 
 void ConfigureGraphics::UpdateIntelXessVisibility() {
@@ -652,16 +837,6 @@ void ConfigureGraphics::RetrieveVulkanDevices() {
 
 
 namespace {
-QString HeightName(u32 height) {
-    if (height == 2160) {
-        return QStringLiteral("4K");
-    }
-    if (height == 4320) {
-        return QStringLiteral("8K");
-    }
-    return QStringLiteral("%1p").arg(height);
-}
-
 QString FilterProsCons(Settings::ScalingFilter filter) {
     using F = Settings::ScalingFilter;
     switch (filter) {
@@ -703,6 +878,10 @@ QString FilterProsCons(Settings::ScalingFilter filter) {
         return ConfigureGraphics::tr("A phone upscaler for Snapdragon chips, not tuned for PCs.");
     case F::Xess:
         return ConfigureGraphics::tr("Intel XeSS neural upscaling.");
+    case F::Pssr:
+        return ConfigureGraphics::tr("PSSR: perceptual spatial super-resolution with edge reconstruction.");
+    case F::Dlss:
+        return ConfigureGraphics::tr("NVIDIA DLSS (Deep Learning Super Sampling): Hardware AI tensor accelerated neural upscaling.");
     case F::Auto:
         break;
     }
@@ -732,7 +911,10 @@ void ConfigureGraphics::UpdateWindowFilterNote() {
             static_cast<Settings::ResolutionSetup>(
                 resolution_combobox->currentData().toUInt()),
             info);
-        const u32 base = Settings::IsDockedMode() ? 1080U : 720U;
+        const bool max_res_on = max_res_combobox ? (max_res_combobox->currentIndex() == 1)
+                                                 : FritchiiMaxResolution::Saved();
+        const u32 base = (Settings::IsDockedMode() && max_res_on) ? 1440U
+                       : Settings::IsDockedMode() ? 1080U : 720U;
         picture = base * info.up_scale >> info.down_shift;
     }
     const QScreen* const screen = window() != nullptr ? window()->screen() : nullptr;

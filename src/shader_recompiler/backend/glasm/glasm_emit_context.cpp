@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/bindings.h"
@@ -158,4 +157,3 @@ EmitContext::EmitContext(IR::Program& program, Bindings& bindings, const Profile
 }
 
 } // namespace Shader::Backend::GLASM
-

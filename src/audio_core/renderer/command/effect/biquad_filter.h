@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2025 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -94,4 +93,3 @@ void ApplyBiquadFilterFloat2(std::span<s32> output, std::span<const s32> input,
                              VoiceState::BiquadFilterState& state, const u32 sample_count);
 
 } // namespace AudioCore::Renderer
-

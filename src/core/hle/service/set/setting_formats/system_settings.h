@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -20,12 +19,12 @@
 namespace Service::Set {
 
 struct SystemSettings {
-    // 0/unwritten (1.1.0), 0x20000 (2.0.0), 0x30000 (3.0.0-3.0.1), 0x40001 (4.0.0-4.1.0), 0x50000
+    // 0/unwritten (1.0.0), 0x20000 (2.0.0), 0x30000 (3.0.0-3.0.1), 0x40001 (4.0.0-4.1.0), 0x50000
     // (5.0.0-5.1.0), 0x60000 (6.0.0-6.2.0), 0x70000 (7.0.0), 0x80000 (8.0.0-8.1.1), 0x90000
     // (9.0.0-10.0.4), 0x100100 (10.1.0+), 0x120000 (12.0.0-12.1.0), 0x130000 (13.0.0-13.2.1),
     // 0x140000 (14.0.0+)
     u32 version;
-    // 0/unwritten (1.1.0), 1 (6.0.0-8.1.0), 2 (8.1.1), 7 (9.0.0+).
+    // 0/unwritten (1.0.0), 1 (6.0.0-8.1.0), 2 (8.1.1), 7 (9.0.0+).
     // if (flags & 2), defaults are written for AnalogStickUserCalibration
     u32 flags;
     INSERT_PADDING_BYTES(0x8); // Reserved
@@ -392,4 +391,3 @@ static_assert(sizeof(SystemSettings) == 0x336A0, "SystemSettings has the wrong s
 SystemSettings DefaultSystemSettings();
 
 } // namespace Service::Set
-

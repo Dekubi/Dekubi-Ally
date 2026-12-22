@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <openssl/evp.h>
@@ -245,7 +244,7 @@ Result IApplicationFunctions::GetDisplayVersion(Out<DisplayVersion> out_display_
     if (res.first != nullptr) {
         version = res.first->GetVersionString();
     } else if (!LooseDumpDisplayVersion(version)) {
-        version = "1.1.0";
+        version = "1.0.0";
     }
     std::memcpy(out_display_version->string.data(), version.data(),
                 (std::min)(version.size(), out_display_version->string.size()));
@@ -607,4 +606,3 @@ Result IApplicationFunctions::PrepareForJit() {
 }
 
 } // namespace Service::AM
-

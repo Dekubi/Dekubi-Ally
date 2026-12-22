@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "video_core/host_shaders/fxaa_frag.h"
@@ -39,4 +38,3 @@ GLuint FXAA::Draw(ProgramManager& program_manager, GLuint input_texture) {
 }
 
 } // namespace OpenGL
-

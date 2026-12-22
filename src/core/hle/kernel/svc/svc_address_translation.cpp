@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/svc.h"
@@ -48,4 +47,3 @@ Result QueryIoMapping64From32(Core::System& system, uint64_t* out_address, uint6
 }
 
 } // namespace Kernel::Svc
-

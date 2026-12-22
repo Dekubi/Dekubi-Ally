@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/command/command_processing_time_estimator.h"
@@ -3618,4 +3617,3 @@ u32 CommandProcessingTimeEstimatorVersion5::Estimate(const CompressorCommand& co
 }
 
 } // namespace AudioCore::Renderer
-

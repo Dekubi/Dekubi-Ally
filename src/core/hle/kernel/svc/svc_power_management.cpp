@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/kernel/svc.h"
@@ -19,4 +18,3 @@ void SleepSystem64From32(Core::System& system) {
 }
 
 } // namespace Kernel::Svc
-

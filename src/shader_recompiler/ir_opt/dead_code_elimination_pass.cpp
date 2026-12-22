@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -23,4 +22,3 @@ void DeadCodeEliminationPass(IR::Program& program) {
 }
 
 } // namespace Shader::Optimization
-

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -20,7 +19,7 @@ class System;
 namespace Service::AM::Frontend {
 
 enum class ProfileSelectAppletVersion : u32 {
-    Version1 = 0x1,     // 1.1.0+
+    Version1 = 0x1,     // 1.0.0+
     Version2 = 0x10000, // 2.0.0+
     Version3 = 0x20000, // 6.0.0+
 };
@@ -143,4 +142,3 @@ private:
 };
 
 } // namespace Service::AM::Frontend
-

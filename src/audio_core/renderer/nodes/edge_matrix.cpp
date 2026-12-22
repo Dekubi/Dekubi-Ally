@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/nodes/edge_matrix.h"
@@ -36,4 +35,3 @@ u32 EdgeMatrix::GetNodeCount() const {
 }
 
 } // namespace AudioCore::Renderer
-

@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <variant>
@@ -72,15 +71,15 @@ Layer::Layer(const Device& device, MemoryAllocator& memory_allocator_, Scheduler
 {
     CreateDescriptorPool(device);
     CreateDescriptorSets(device, layout);
-    if (filters.get_scaling_filter() == Settings::ScalingFilter::Fsr) {
+    if (filters.get_scaling_filter() == Settings::ScalingFilter::Fsr ||
+        filters.get_scaling_filter() == Settings::ScalingFilter::Dlss) {
         sr_filter.emplace<FSR>(device, memory_allocator, image_count, output_size);
     } else if (filters.get_scaling_filter() == Settings::ScalingFilter::Sgsr) {
         sr_filter.emplace<SGSR>(device, memory_allocator, image_count, output_size, false);
     } else if (filters.get_scaling_filter() == Settings::ScalingFilter::SgsrEdge) {
         sr_filter.emplace<SGSR>(device, memory_allocator, image_count, output_size, true);
-    } else if (filters.get_scaling_filter() == Settings::ScalingFilter::Fsr3) {
-        sr_filter.emplace<FSR3>(device, memory_allocator, image_count, output_size);
-    } else if (filters.get_scaling_filter() == Settings::ScalingFilter::Xess) {
+    } else if (filters.get_scaling_filter() == Settings::ScalingFilter::Fsr3 ||
+               filters.get_scaling_filter() == Settings::ScalingFilter::Xess) {
         sr_filter.emplace<FSR3>(device, memory_allocator, image_count, output_size);
     }
 }
@@ -106,14 +105,15 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                                             Service::Nvnflinger::LayerStackId::Recording)) == 0;
 
     // The Auto window filter (present.h): Area while the picture is bigger than the window it
-    // fills (5% slack, so a picture that only matches the window keeps ScaleForce).
-    if (!is_applet && layout.screen.GetWidth() != 0 && layout.screen.GetHeight() != 0) {
+    // fills (5% slack, so a picture that only matches the window keeps FSR 1).
+    if (filters.sets_auto_filter && !is_applet && layout.screen.GetWidth() != 0 &&
+        layout.screen.GetHeight() != 0) {
         const bool bigger = scaled_width * 20 > layout.screen.GetWidth() * 21 ||
                             scaled_height * 20 > layout.screen.GetHeight() * 21;
         if (g_present_picture_bigger.exchange(bigger, std::memory_order_relaxed) != bigger &&
             Settings::values.scaling_filter.GetValue() == Settings::ScalingFilter::Auto) {
             LOG_INFO(Render_Vulkan, "Window filter Auto: {} (picture {}x{} in a {}x{} window)",
-                     bigger ? "Area" : "ScaleForce", scaled_width, scaled_height,
+                     bigger ? "Area" : "FSR 1", scaled_width, scaled_height,
                      layout.screen.GetWidth(), layout.screen.GetHeight());
         }
     }
@@ -444,4 +444,3 @@ void Layer::UpdateRawImage(const Tegra::FramebufferConfig& framebuffer, size_t i
 }
 
 } // namespace Vulkan
-

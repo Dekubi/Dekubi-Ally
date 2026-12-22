@@ -65,16 +65,25 @@ Lobby::Lobby(QWidget* parent, QStandardItemModel* list,
         QString::fromStdString(UISettings::values.multiplayer_nickname.GetValue()));
 
     // Try find the best nickname by default
-    if (ui->nickname->text().isEmpty() || ui->nickname->text() == QStringLiteral("Eden")) {
-        if (!Settings::values.eden_username.GetValue().empty()) {
+    if (ui->nickname->text().isEmpty() || ui->nickname->text() == QStringLiteral("Eden") ||
+        ui->nickname->text() == QStringLiteral("Dekubi")) {
+        if (!Settings::values.eden_username.GetValue().empty() &&
+            Settings::values.eden_username.GetValue() != "Eden") {
             ui->nickname->setText(
                 QString::fromStdString(Settings::values.eden_username.GetValue()));
         } else if (!GetProfileUsername().empty()) {
             ui->nickname->setText(QString::fromStdString(GetProfileUsername()));
         } else {
-            ui->nickname->setText(QStringLiteral("Eden"));
+            ui->nickname->setText(QStringLiteral("DekubiPlayer"));
         }
     }
+
+    // Touch-friendly room list styling
+    ui->room_list->setStyleSheet(QStringLiteral(
+        "QTreeView::item { min-height: 46px; padding: 6px 8px; border-bottom: 1px solid #1a1a24; font-size: 13px; }"
+        "QTreeView::item:hover { background: #16241b; color: #4ade80; }"
+        "QTreeView::item:selected { background: #1a3322; color: #ffffff; border-left: 3px solid #22c55e; }"
+    ));
 
     // UI Buttons
     connect(ui->refresh_list, &QPushButton::clicked, this, &Lobby::RefreshLobby);
@@ -84,6 +93,27 @@ Lobby::Lobby(QWidget* parent, QStandardItemModel* list,
     connect(ui->hide_full, &QCheckBox::toggled, proxy, &LobbyFilterProxyModel::SetFilterFull);
     connect(ui->room_list, &QTreeView::doubleClicked, this, &Lobby::OnJoinRoom);
     connect(ui->room_list, &QTreeView::clicked, this, &Lobby::OnExpandRoom);
+
+    // Handheld & touch friendly action buttons
+    connect(ui->join_button, &QPushButton::clicked, this, [this] {
+        const auto current = ui->room_list->currentIndex();
+        if (current.isValid()) {
+            OnJoinRoom(current);
+        } else if (proxy && proxy->rowCount() > 0) {
+            OnJoinRoom(proxy->index(0, 0));
+        }
+    });
+    connect(ui->direct_connect_button, &QPushButton::clicked, this, [this] {
+        if (auto* parent_state = qobject_cast<MultiplayerState*>(this->parentWidget())) {
+            parent_state->OnDirectConnectToRoom();
+        }
+    });
+    connect(ui->host_room_button, &QPushButton::clicked, this, [this] {
+        if (auto* parent_state = qobject_cast<MultiplayerState*>(this->parentWidget())) {
+            parent_state->OnCreateRoom();
+        }
+    });
+    connect(ui->close_button, &QPushButton::clicked, this, &QWidget::close);
 
     // Actions
     connect(&room_list_watcher, &QFutureWatcher<AnnounceMultiplayerRoom::RoomList>::finished, this,
@@ -95,6 +125,8 @@ Lobby::Lobby(QWidget* parent, QStandardItemModel* list,
     ui->games_owned->setChecked(UISettings::values.multiplayer_filter_games_owned.GetValue());
     ui->hide_empty->setChecked(UISettings::values.multiplayer_filter_hide_empty.GetValue());
     ui->hide_full->setChecked(UISettings::values.multiplayer_filter_hide_full.GetValue());
+
+    resize(980, 560);
 }
 
 Lobby::~Lobby() = default;

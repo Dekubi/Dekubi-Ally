@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -97,7 +96,7 @@ public:
 
     /// From boot until the title's precompiled pipelines are known to be prepared or absent: the
     /// file is looked for or assembled, the stamp checked, or the preparation runs. A frontend can
-    /// hold the game back meanwhile (Dekubi's "Preparing shaders" screen).
+    /// hold the game back meanwhile (Fritchii's "Preparing shaders" screen).
     void SetPrecompilePending(bool pending) noexcept {
         precompile_pending.store(pending, std::memory_order::release);
     }
@@ -155,4 +154,3 @@ private:
     std::chrono::steady_clock::time_point complete_time;
 };
 } // namespace VideoCore
-

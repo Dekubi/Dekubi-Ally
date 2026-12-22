@@ -85,7 +85,7 @@ void SetNotes(QTextBrowser* browser, const QString& markdown) {
 }
 
 QString VersionName() {
-    QString version = QString::fromUtf8(Common::g_build_version);
+    QString version = QString::fromUtf8(Common::g_build_label);
     if (!version.isEmpty() && !version.startsWith(QLatin1Char('v'))) {
         version.prepend(QLatin1Char('v'));
     }

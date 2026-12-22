@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/set/firmware_debug_settings_server.h"
@@ -22,7 +21,7 @@ IFirmwareDebugSettingsServer::IFirmwareDebugSettingsServer(Core::System& system_
         {22, nullptr, "SetHostFsMountPoint"},
         {23, nullptr, "SetMemoryUsageRateFlag"},
         {24, nullptr, "CommitSettings"}, //20.0.0+
-        {27, nullptr, "SetHttpAuthConfigs"}, //21.1.0+
+        {27, nullptr, "SetHttpAuthConfigs"}, //21.0.0+
     };
     // clang-format on
 
@@ -32,4 +31,3 @@ IFirmwareDebugSettingsServer::IFirmwareDebugSettingsServer(Core::System& system_
 IFirmwareDebugSettingsServer::~IFirmwareDebugSettingsServer() = default;
 
 } // namespace Service::Set
-

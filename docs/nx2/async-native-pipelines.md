@@ -23,6 +23,16 @@ depth. Native draws may create persistent lighting, storage data, compute inputs
 targets, or readback sources. There is no reliable native classification for safe-to-skip draws.
 This track retains that policy whether asynchronous shaders are enabled or disabled.
 
+A native dispatch whose compute pipeline is still building (`PipelineCache::SkipUnbuiltDispatch`,
+EXP67, zortos293/Lichii#2104) may be skipped only when every byte of every buffer range it would
+mark written already holds GPU writes (a DMA clear or CPU write removes them), and every storage
+image level it writes was last written by a shader through a storage view, over every layer
+(`ImageBase::storage_written_levels`; a clear, render pass, copy, alias copy or CPU write resets
+it). Its outputs then hold earlier shader results, a frame old; otherwise they would keep a clear
+value or what the guest left there, so that dispatch waits on the Vulkan worker as before. EXP67=1
+(default) first waits up to 8 ms per frame in all, 2 skips at once, 0 always waits. The Ocarina
+upscale passes FSR or DLSS replace always wait.
+
 ## What runs where
 
 GPUBack still performs environment reads and IR translation, including the passes that discover

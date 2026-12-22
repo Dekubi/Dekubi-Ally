@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/command/command_buffer.h"
@@ -23,4 +22,3 @@ DetailAspect::DetailAspect(CommandGenerator& command_generator_,
 }
 
 } // namespace AudioCore::Renderer
-

@@ -218,6 +218,9 @@ add_executable(dekubi
     dekubi/home.h
     dekubi/game_controls.cpp
     dekubi/game_controls.h
+    dekubi/hardware_recommend.cpp
+    dekubi/hardware_recommend.h
+    dekubi/max_resolution.cpp
     dekubi/main_window_dekubi.cpp
     dekubi/perf_overlay.cpp
     dekubi/perf_overlay.h
@@ -227,6 +230,8 @@ add_executable(dekubi
     dekubi/precompile_gate.h
     dekubi/saves_window.cpp
     dekubi/saves_window.h
+    dekubi/scskiller.cpp
+    dekubi/scskiller.h
     dekubi/switches_window.cpp
     dekubi/switches_window.h
     dekubi/whats_new.cpp
@@ -274,6 +279,14 @@ add_executable(dekubi
 )
 
 set_target_properties(dekubi PROPERTIES OUTPUT_NAME "dekubi")
+
+# OoT log sharing goes to a relay that keeps the Discord webhook secret (docs/log_relay/). Empty:
+# no uploads. Never put a Discord webhook here.
+set(DEKUBI_LOG_RELAY_URL "" CACHE STRING "Log relay URL for opt-in OoT log sharing")
+if (DEKUBI_LOG_RELAY_URL MATCHES "discord\\.com/api/webhooks")
+    message(FATAL_ERROR "DEKUBI_LOG_RELAY_URL must be the relay, not a Discord webhook")
+endif()
+target_compile_definitions(dekubi PRIVATE DEKUBI_LOG_RELAY_URL="${DEKUBI_LOG_RELAY_URL}")
 
 # Shipped next to the executable: the NX2 switches a GUI launch cannot set another way. Read at
 # startup (LoadNx2Switches in main.cpp); a user copy in %APPDATA%\lichii overrides it.

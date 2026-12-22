@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/file_sys/content_archive.h"
@@ -93,4 +92,3 @@ ResultStatus AppLoader_NAX::ReadNSOModules(Modules& modules) {
 }
 
 } // namespace Loader
-

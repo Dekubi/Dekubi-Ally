@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/exception.h"
@@ -27,4 +26,3 @@ VideoWidth GetVideoSourceWidth(VideoWidth width, bool is_immediate) {
 }
 
 } // namespace Shader::Maxwell
-

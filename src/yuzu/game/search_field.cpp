@@ -84,22 +84,25 @@ void GameListSearchField::setFocus() {
 GameListSearchField::GameListSearchField(GameList* parent) : QWidget{parent} {
     auto* const key_release_eater = new KeyReleaseEater(parent, this);
     layout_filter = new QHBoxLayout;
-    layout_filter->setContentsMargins(8, 8, 8, 8);
+    layout_filter->setContentsMargins(12, 10, 12, 10);
     label_filter = new QLabel;
+    label_filter->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; color: #9a9aa8;"));
     edit_filter = new QLineEdit;
+    edit_filter->setMinimumHeight(44);
     edit_filter->clear();
     edit_filter->installEventFilter(key_release_eater);
     edit_filter->setClearButtonEnabled(true);
     connect(edit_filter, &QLineEdit::textChanged, parent, &GameList::OnTextChanged);
     label_filter_result = new QLabel;
+    label_filter_result->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 500; color: #9a9aa8;"));
     button_filter_close = new QToolButton(this);
+    button_filter_close->setFixedSize(36, 36);
     button_filter_close->setText(QStringLiteral("X"));
     button_filter_close->setCursor(Qt::ArrowCursor);
     button_filter_close->setStyleSheet(
-        QStringLiteral("QToolButton{ border: none; padding: 0px; color: "
-                       "#000000; font-weight: bold; background: #F0F0F0; }"
-                       "QToolButton:hover{ border: none; padding: 0px; color: "
-                       "#EEEEEE; font-weight: bold; background: rgba(0, 200, 83, 85)}"));
+        QStringLiteral("QToolButton{ border: 1px solid #2e2e38; border-radius: 8px; color: "
+                       "#ececf1; font-weight: bold; font-size: 14px; background: #1f1f26; }"
+                       "QToolButton:hover{ background: #ef4444; color: #ffffff; border-color: #ef4444; }"));
     connect(button_filter_close, &QToolButton::clicked, parent, &GameList::OnFilterCloseClicked);
     layout_filter->setSpacing(10);
     layout_filter->addWidget(label_filter);

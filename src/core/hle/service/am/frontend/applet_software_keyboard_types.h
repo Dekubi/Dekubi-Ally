@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -26,7 +25,7 @@ constexpr std::size_t MAX_GUIDE_TEXT_LENGTH = 256;
 constexpr std::size_t STRING_BUFFER_SIZE = 0x7D4;
 
 enum class SwkbdAppletVersion : u32_le {
-    Version5 = 0x5,          // 1.1.0
+    Version5 = 0x5,          // 1.0.0
     Version65542 = 0x10006,  // 2.0.0 - 2.3.0
     Version196615 = 0x30007, // 3.0.0 - 3.0.2
     Version262152 = 0x40008, // 4.0.0 - 4.1.0
@@ -416,4 +415,3 @@ struct SwkbdDecidedEnterArg {
 static_assert(sizeof(SwkbdDecidedEnterArg) == 0x4, "SwkbdDecidedEnterArg has incorrect size.");
 
 } // namespace Service::AM::Frontend
-

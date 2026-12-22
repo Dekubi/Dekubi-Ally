@@ -17,6 +17,7 @@
 
 #include <JlCompress.h>
 #include <fmt/format.h>
+#include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -24,6 +25,7 @@
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -189,14 +191,18 @@ void Done(QWidget* parent, int games, const fs::path& backup) {
 void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_running) {
     const auto places = Places();
     QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("DekubiSavesDialog"));
     dialog.setWindowTitle(QObject::tr("Saves"));
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    dialog.setMinimumSize(620, 440);
+    dialog.resize(660, 480);
     QFont big = dialog.font();
     big.setPointSizeF(big.pointSizeF() * 1.15);
     dialog.setFont(big);
     auto* layout = new QGridLayout(&dialog);
-    layout->setHorizontalSpacing(12);
-    layout->setVerticalSpacing(14);
+    layout->setContentsMargins(32, 28, 32, 28);
+    layout->setHorizontalSpacing(24);
+    layout->setVerticalSpacing(20);
 
     const auto blocked = [&] {
         if (emulation_running && emulation_running()) {
@@ -221,6 +227,9 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
     };
 
     auto* export_button = new QPushButton(QObject::tr("Export..."), &dialog);
+    export_button->setObjectName(QStringLiteral("DekubiSaveButton"));
+    export_button->setMinimumHeight(48);
+    export_button->setMinimumWidth(130);
     layout->addWidget(new QLabel(QObject::tr("Your saves to a .zip file"), &dialog), 0, 0);
     layout->addWidget(export_button, 0, 1);
     QObject::connect(export_button, &QPushButton::clicked, &dialog, [&] {
@@ -253,6 +262,9 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
     });
 
     auto* import_button = new QPushButton(QObject::tr("Import..."), &dialog);
+    import_button->setObjectName(QStringLiteral("DekubiSaveButton"));
+    import_button->setMinimumHeight(48);
+    import_button->setMinimumWidth(130);
     layout->addWidget(new QLabel(QObject::tr("Saves from a .zip file"), &dialog), 1, 0);
     layout->addWidget(import_button, 1, 1);
     QObject::connect(import_button, &QPushButton::clicked, &dialog, [&] {
@@ -302,6 +314,8 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
 
     auto* from = new QComboBox(&dialog);
     auto* to = new QComboBox(&dialog);
+    from->setMinimumHeight(44);
+    to->setMinimumHeight(44);
     for (const auto& place : places) {
         from->addItem(place.name);
         to->addItem(place.name);
@@ -309,6 +323,9 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
     from->setCurrentIndex(places.size() > 1 ? 1 : 0);
     to->setCurrentIndex(0);
     auto* copy_button = new QPushButton(QObject::tr("Copy"), &dialog);
+    copy_button->setObjectName(QStringLiteral("DekubiSaveButton"));
+    copy_button->setMinimumHeight(48);
+    copy_button->setMinimumWidth(130);
     auto* copy_row = new QHBoxLayout;
     copy_row->addWidget(new QLabel(QObject::tr("Copy saves from"), &dialog));
     copy_row->addWidget(from);
@@ -371,6 +388,9 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
     int row = 3;
     if (!orphans().empty()) {
         auto* fix_button = new QPushButton(QObject::tr("Fix"), &dialog);
+        fix_button->setObjectName(QStringLiteral("DekubiSaveButton"));
+        fix_button->setMinimumHeight(48);
+        fix_button->setMinimumWidth(130);
         layout->addWidget(new QLabel(QObject::tr("Saves that don't show up in the game"), &dialog),
                           row, 0);
         layout->addWidget(fix_button, row, 1);
@@ -418,8 +438,35 @@ void ShowSavesWindow(QWidget* parent, const std::function<bool()>& emulation_run
     }
 
     auto* close = new QPushButton(QObject::tr("Close"), &dialog);
+    close->setObjectName(QStringLiteral("DekubiSavePrimary"));
+    close->setMinimumHeight(48);
+    close->setMinimumWidth(130);
     QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
     layout->addWidget(close, row, 1);
+
+    struct SavesKeyFilter : public QObject {
+        QDialog* dlg;
+        explicit SavesKeyFilter(QDialog* d) : QObject(d), dlg(d) {}
+        bool eventFilter(QObject* watched, QEvent* event) override {
+            if (event->type() == QEvent::KeyPress) {
+                auto* ke = static_cast<QKeyEvent*>(event);
+                const int k = ke->key();
+                if (k == Qt::Key_Escape) {
+                    dlg->accept();
+                    return true;
+                }
+                if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Space) {
+                    if (auto* btn = qobject_cast<QAbstractButton*>(QApplication::focusWidget())) {
+                        btn->click();
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    };
+    dialog.installEventFilter(new SavesKeyFilter(&dialog));
+    export_button->setFocus();
     dialog.exec();
 }
 

@@ -1,0 +1,14 @@
+@nsobid-E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348
+
+# The Legend of Zelda: Ocarina of Time - Low Resolution 960x540 (0.375x of 1440p)
+# Forces fixed 3D render scale (disables dynamic resolution controller)
+
+@flag print_values
+@flag offset_shift 0x100
+
+@enabled
+// Force fixed-scale path (b 0x80640c)
+00805BD0 0F020014
+// Set 3D render scale to 960x540 (0.375x of 1440p)
+00806420 09D8A752
+@stop

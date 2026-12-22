@@ -10,12 +10,18 @@
 
 #include <fmt/format.h>
 
+#include <QApplication>
 #include <QDesktopServices>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QScroller>
+#include <QScrollerProperties>
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QString>
+#include <QStyleOptionViewItem>
 #include <QTimer>
 #include <QTreeView>
 
@@ -80,8 +86,69 @@ ConfigurePerGameAddons::ConfigurePerGameAddons(Core::System& system_, QWidget* p
     connect(ui->folder, &QAbstractButton::clicked, this, &ConfigurePerGameAddons::InstallModFolder);
     connect(ui->zip, &QAbstractButton::clicked, this, &ConfigurePerGameAddons::InstallModZip);
 
+    ui->zip->setMinimumHeight(48);
+    ui->folder->setMinimumHeight(48);
+
+    tree_view->viewport()->installEventFilter(this);
+    tree_view->installEventFilter(this);
+    tree_view->setAttribute(Qt::WA_AcceptTouchEvents, true);
+    QScroller::grabGesture(tree_view->viewport(), QScroller::LeftMouseButtonGesture);
+    if (auto* scroller = QScroller::scroller(tree_view->viewport())) {
+        QScrollerProperties props = scroller->scrollerProperties();
+        props.setScrollMetric(QScrollerProperties::OvershootDragDistanceFactor, 0.15);
+        props.setScrollMetric(QScrollerProperties::OvershootScrollDistanceFactor, 0.15);
+        props.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.15);
+        scroller->setScrollerProperties(props);
+    }
+
     connect(tree_view, &QTreeView::customContextMenuRequested, this,
             &ConfigurePerGameAddons::showContextMenu);
+}
+
+bool ConfigurePerGameAddons::eventFilter(QObject* obj, QEvent* event) {
+    if (obj == tree_view->viewport() && event->type() == QEvent::MouseButtonRelease) {
+        auto* mouse_event = static_cast<QMouseEvent*>(event);
+        if (mouse_event->button() == Qt::LeftButton) {
+            const QModelIndex index = tree_view->indexAt(mouse_event->pos());
+            if (index.isValid()) {
+                QStyleOptionViewItem option;
+                option.initFrom(tree_view);
+                option.rect = tree_view->visualRect(index);
+                const QRect check_rect = tree_view->style()->subElementRect(
+                    QStyle::SE_ItemViewItemCheckIndicator, &option, tree_view);
+                // If tapped outside the check indicator box itself, toggle the check state
+                if (!check_rect.contains(mouse_event->pos())) {
+                    const auto check_index = index.siblingAtColumn(0);
+                    if (auto* item = item_model->itemFromIndex(check_index)) {
+                        if (item->isCheckable()) {
+                            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (obj == tree_view && event->type() == QEvent::KeyPress) {
+        auto* key_event = static_cast<QKeyEvent*>(event);
+        const int key = key_event->key();
+        if (key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+            // Forward bumpers up to parent dialog to switch tabs
+            QApplication::sendEvent(window(), event);
+            return true;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
+            const auto curr = tree_view->currentIndex();
+            if (curr.isValid()) {
+                if (auto* item = item_model->itemFromIndex(curr.siblingAtColumn(0))) {
+                    if (item->isCheckable()) {
+                        item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, event);
 }
 
 ConfigurePerGameAddons::~ConfigurePerGameAddons() = default;

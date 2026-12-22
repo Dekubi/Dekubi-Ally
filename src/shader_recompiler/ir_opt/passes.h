@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -67,6 +66,9 @@ struct JoinedDescriptors {
 /// JoinStorageInfo), or at their own bindings when it gives none
 JoinedDescriptors JoinTextureInfo(Info& base, Info& source,
                                   std::span<const u32> storage_bindings = {});
+/// JoinTextureInfo as before the port (descriptors only, the handle
+/// programs of source not joined), for EDEN_NX2_LIGHT_TABLE_ARRAYS off
+void JoinTextureInfoLegacy(Info& base, Info& source);
 /// Adds the storage buffers of source to base, at most limit in all, returning the binding each
 /// has in base
 std::vector<u32> JoinStorageInfo(Info& base, Info& source, size_t limit = Info::MAX_SSBOS);
@@ -78,4 +80,3 @@ void RemapTextureDescriptors(IR::Program& program, const JoinedDescriptors& desc
 void RemapStorageBindings(IR::Program& program, std::span<const u32> bindings);
 
 } // namespace Shader::Optimization
-

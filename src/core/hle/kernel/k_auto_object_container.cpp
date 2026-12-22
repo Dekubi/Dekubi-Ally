@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -30,4 +29,3 @@ size_t KAutoObjectWithListContainer::GetOwnedCount(KProcess* owner) {
 }
 
 } // namespace Kernel
-

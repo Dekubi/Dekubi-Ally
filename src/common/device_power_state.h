@@ -8,6 +8,7 @@ struct PowerStatus {
     int percentage = -1;
     bool charging = false;
     bool has_battery = true;
+    bool on_battery = false; ///< running on the battery (unplugged), Windows and Linux
 };
 
 PowerStatus GetPowerStatus();

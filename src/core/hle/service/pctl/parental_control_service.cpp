@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2024 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
@@ -44,8 +43,8 @@ IParentalControlService::IParentalControlService(Core::System& system_, Capabili
         {1018, D<&IParentalControlService::IsFreeCommunicationAvailable>, "IsFreeCommunicationAvailable"},
         {1019, D<&IParentalControlService::ConfirmLaunchApplicationPermission>, "ConfirmLaunchApplicationPermission"},
         {1020, nullptr, "ConfirmLaunchSharedApplicationPermission"}, //20.0.0+
-        {1021, nullptr, "TryBeginFreeCommunicationForStreamPlay"}, //21.1.0+
-        {1022, nullptr, "EndFreeCommunicationForStreamPlay"}, //21.1.0+
+        {1021, nullptr, "TryBeginFreeCommunicationForStreamPlay"}, //21.0.0+
+        {1022, nullptr, "EndFreeCommunicationForStreamPlay"}, //21.0.0+
         {1031, D<&IParentalControlService::IsRestrictionEnabled>, "IsRestrictionEnabled"},
         {1032, D<&IParentalControlService::GetSafetyLevel>, "GetSafetyLevel"},
         {1033, nullptr, "SetSafetyLevel"},
@@ -143,7 +142,7 @@ IParentalControlService::IParentalControlService(Core::System& system_, Capabili
         {2021, nullptr, "RequestCopyPairingAsync"}, //20.0.0+
         {2022, nullptr, "FinishRequestCopyPairing"}, //20.0.0+
         {2023, nullptr, "IsFromPairingActiveDevice"}, //20.0.0+
-        {2024, nullptr, "RollbackCopyPairing"}, //21.1.0+
+        {2024, nullptr, "RollbackCopyPairing"}, //21.0.0+
         {3001, nullptr, "GetErrorContextChangedEvent"}, //20.0.0+
         {145601, D<&IParentalControlService::GetPlayTimerSettings>, "GetPlayTimerSettings"}, // 18.0.0+
         {195101, D<&IParentalControlService::SetPlayTimerSettings>, "SetPlayTimerSettingsForDebug"}, //18.0.0+
@@ -496,4 +495,3 @@ Result IParentalControlService::ResetConfirmedStereoVisionPermission() {
 }
 
 } // namespace Service::PCTL
-

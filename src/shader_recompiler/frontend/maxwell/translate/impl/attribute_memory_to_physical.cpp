@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/bit_field.h"
@@ -31,4 +30,3 @@ void TranslatorVisitor::AL2P(u64 inst) {
 }
 
 } // namespace Shader::Maxwell
-

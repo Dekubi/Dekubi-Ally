@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2019 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -78,4 +77,3 @@ int DecompressDataLZ4(void* dst, size_t dst_size, const void* src, size_t src_si
 }
 
 } // namespace Common::Compression
-

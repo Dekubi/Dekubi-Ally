@@ -1,4 +1,4 @@
-#include "stl_shim.h"
+﻿#include "stl_shim.h"
 #include "yuzu/device_tier.h"
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -39,6 +39,7 @@
 #include "main_window.h"
 #include "dekubi/switches_window.h"
 #include "yuzu/dekubi/dekubi_ui.h"
+#include "yuzu/dekubi/scskiller.h"
 #ifdef ENABLE_UPDATE_CHECKER
 #include "updater/update_dialog.h"
 #endif
@@ -57,33 +58,38 @@ static void OverrideWindowsFont() {
 }
 #endif
 
-// Dekubi: caps Windows' scale (passed through) so the primary screen keeps at least 1350x900
-// units for the windows, by a QT_SCALE_FACTOR below 1 when it would not. Leaves a
-// QT_SCALE_FACTOR the user set alone.
+#ifdef _WIN32
+#include <windows.h>
+
+static qreal GetPrimaryWindowsScale() {
+    HDC hdc = GetDC(nullptr);
+    if (!hdc) {
+        return 1.0;
+    }
+    const int dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+    ReleaseDC(nullptr, hdc);
+    return dpi > 0 ? static_cast<qreal>(dpi) / 96.0 : 1.0;
+}
+#endif
+
 static void FitHighDpiScaleToScreen() {
 #ifdef _WIN32
     if (qEnvironmentVariableIsSet("QT_SCALE_FACTOR")) {
         return;
     }
+    const qreal ratio = GetPrimaryWindowsScale();
+    RECT work_area{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0)) {
+        return;
+    }
+    const qreal pixels_wide = static_cast<qreal>(work_area.right - work_area.left);
+    const qreal pixels_high = static_cast<qreal>(work_area.bottom - work_area.top);
+    constexpr qreal minimum_width = 1350.0;
+    constexpr qreal minimum_height = 900.0;
+    const qreal largest = std::min(pixels_wide / minimum_width, pixels_high / minimum_height);
     qreal fit = 1.0;
-    {
-        int temp_argc = 0;
-        char** temp_argv = nullptr;
-        QApplication temp{temp_argc, temp_argv};
-        const QScreen* primary_screen = QGuiApplication::primaryScreen();
-        if (primary_screen == nullptr) {
-            return;
-        }
-        const qreal ratio = primary_screen->devicePixelRatio();
-        const QRect area = primary_screen->availableGeometry();
-        const qreal pixels_wide = area.width() * ratio;
-        const qreal pixels_high = area.height() * ratio;
-        constexpr qreal minimum_width = 1350.0;
-        constexpr qreal minimum_height = 900.0;
-        const qreal largest = std::min(pixels_wide / minimum_width, pixels_high / minimum_height);
-        if (ratio > 1.0 && largest < ratio) {
-            fit = std::max(1.0, largest) / ratio;
-        }
+    if (ratio > 1.0 && largest < ratio) {
+        fit = std::max(1.0, largest) / ratio;
     }
     if (fit < 0.99) {
         qputenv("QT_SCALE_FACTOR", QByteArray::number(fit, 'f', 3));
@@ -93,39 +99,17 @@ static void FitHighDpiScaleToScreen() {
 
 static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 #ifdef _WIN32
-    // For Windows, we want to avoid scaling artifacts on fractional scaling ratios.
-    // This is done by setting the optimal scaling policy for the primary screen.
-
-    // Create a temporary QApplication.
-    int temp_argc = 0;
-    char** temp_argv = nullptr;
-    QApplication temp{temp_argc, temp_argv};
-
-    // Get the current screen geometry.
-    const QScreen* primary_screen = QGuiApplication::primaryScreen();
-    if (primary_screen == nullptr) {
-        return Qt::HighDpiScaleFactorRoundingPolicy::PassThrough;
-    }
-
-    const QRect screen_rect = primary_screen->geometry();
-    const qreal real_ratio = primary_screen->devicePixelRatio();
-    const qreal real_width = std::trunc(screen_rect.width() * real_ratio);
-    const qreal real_height = std::trunc(screen_rect.height() * real_ratio);
-
-    // Recommended minimum width and height for proper window fit.
-    // Any screen with a lower resolution than this will still have a scale of 1.
+    const qreal real_ratio = GetPrimaryWindowsScale();
+    const qreal real_width = static_cast<qreal>(GetSystemMetrics(SM_CXSCREEN));
+    const qreal real_height = static_cast<qreal>(GetSystemMetrics(SM_CYSCREEN));
     constexpr qreal minimum_width = 1350.0;
     constexpr qreal minimum_height = 900.0;
-
     const qreal width_ratio = std::max(1.0, real_width / minimum_width);
     const qreal height_ratio = std::max(1.0, real_height / minimum_height);
-
-    // Get the lower of the 2 ratios and truncate, this is the maximum integer scale.
     const qreal max_ratio = std::trunc(std::min(width_ratio, height_ratio));
     return max_ratio > real_ratio ? Qt::HighDpiScaleFactorRoundingPolicy::Round
                                   : Qt::HighDpiScaleFactorRoundingPolicy::Floor;
 #else
-    // Other OSes should be better than Windows at fractional scaling.
     return Qt::HighDpiScaleFactorRoundingPolicy::PassThrough;
 #endif
 }
@@ -140,8 +124,12 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 // Windows place them, and the switch would keep it (and the Intel P-cores setting) from applying.
 // The line is turned into a comment saying why, a marker line records the check, and a line the
 // player adds back afterwards stays. Returns what was done, for the switch summary in the log.
-static std::string RetireHybridCoresOff(const std::filesystem::path& path) {
-    constexpr std::string_view Marker = "# Fritchii 6.2 checked EDEN_HYBRID_CORES";
+// RetireSwitchLine does it for any one line: `setting` (e.g. "EDEN_HYBRID_CORES=0") becomes a
+// comment ending in `why`, `marker` records the check, and `note` is returned when it acted.
+static std::string RetireSwitchLine(const std::filesystem::path& path, std::string_view setting,
+                                    std::string_view marker, std::string_view why,
+                                    std::string_view note) {
+    const std::string_view Marker = marker;
     std::ifstream in{path, std::ios::binary};
     if (!in) {
         return {};
@@ -167,9 +155,9 @@ static std::string RetireHybridCoresOff(const std::filesystem::path& path) {
         bare.erase(std::remove_if(bare.begin(), bare.end(),
                                   [](char c) { return c == ' ' || c == '\t'; }),
                    bare.end());
-        if (bare == "EDEN_HYBRID_CORES=0") {
-            out += "# " + line + "   (turned off by Fritchii 6.2: no longer needed. Remove the # "
-                   "to use it again.)" + newline;
+        if (bare == setting) {
+            out += "# " + line + "   (" + std::string{why} + " Remove the # to use it again.)" +
+                   newline;
             retired = true;
         } else {
             out += line;
@@ -186,9 +174,28 @@ static std::string RetireHybridCoresOff(const std::filesystem::path& path) {
     if (!file || !file.write(out.data(), static_cast<std::streamsize>(out.size()))) {
         return {};
     }
-    return retired ? "EDEN_HYBRID_CORES=0 turned off in " + path.filename().string() +
-                         " (no longer needed with 6.2)"
+    return retired ? std::string{setting} + " turned off in " + path.filename().string() + " (" +
+                         std::string{note} + ")"
                    : std::string{};
+}
+
+static std::string RetireHybridCoresOff(const std::filesystem::path& path) {
+    return RetireSwitchLine(path, "EDEN_HYBRID_CORES=0", "# Fritchii 6.2 checked EDEN_HYBRID_CORES",
+                            "turned off by Fritchii 6.2: no longer needed.",
+                            "no longer needed with 6.2");
+}
+
+// Dekubi 2.0.5: FRITCHII_HOST_ZSTD=0 was a test for the 2.0.3 Linux crash when entering a game
+// (the GCC build). The Clang build (2.0.4) unpacks on the host without it, which is faster.
+static std::string RetireHostZstdOff(const std::filesystem::path& path) {
+#ifdef _WIN32
+    (void)path;
+    return {};
+#else
+    return RetireSwitchLine(path, "FRITCHII_HOST_ZSTD=0", "# Dekubi 2.0.5 checked FRITCHII_HOST_ZSTD",
+                            "turned off by Dekubi 2.0.5: the crash it worked around is fixed.",
+                            "the 2.0.3 crash it worked around is fixed");
+#endif
 }
 
 static void ParseSwitchFile(const std::filesystem::path& path,
@@ -250,64 +257,68 @@ constexpr std::pair<const char*, const char*> BuiltinSwitches[] = {
     {"EDEN_NX2_UBO_INPLACE", "1"},        {"EDEN_NX2_PIPELINE_CLEAN", "1"},
     {"EDEN_NX2_LIST_WAIT_SKIP", "1"},     {"EDEN_NX2_PREFLUSH", "1"},
     {"EDEN_NX2_SEM_FAST", "2"},
-    // No 40 MB/s pacing of game file reads (upstream's fix for video freezes in other games):
-    // OoT's videos play fine without it and it slept the game at loads and kills (2026-11-10).
     {"EDEN_NX2_READ_THROTTLE", "0"},
-    // The texture cache collects from 7.5 GiB at most (a ceiling: smaller cards keep their own
-    // thresholds). Owner's call for v5.7 after the 2026-11-10 playtests (VRAM 10 -> ~6 GB, more
-    // RAM free, no new stutter).
     {"EDEN_NX2_TC_CEILING_MIB", "7680"},
-    // Idle CPU cores compile ahead the game code another core compiled (each of OoT's 6 cores
-    // has its own recompiler). Owner's call for v5.7 after the 2026-11-10 playtests: Kakariko
-    // felt much better; repeat compiles after reloads 294 -> 8 ms in the night tests.
     {"EDEN_NX2_JIT_WARM", "1"},
-    // v6 optimizations:
+    {"EDEN_NX2_GPU_WAKE", "1"},
+    // Fritchii v6.5 built-in GPU front/back, JIT, and OneFollower defaults
     {"FRITCHII_GATHER_ONE_LOCK", "1"},    {"FRITCHII_GATHER_EMPTY_TEST", "1"},
     {"FRITCHII_FENCE_COMMIT_FAST", "1"},  {"FRITCHII_FRONT_RAN_READS", "1"},
     {"FRITCHII_VERTEX_INPUT_COMPACT", "1"}, {"FRITCHII_BIND_ADDR_MEMO", "1"},
     {"FRITCHII_WORKER_SPIN", "20"},       {"FRITCHII_CB_WORDS_BLOCK", "1"},
-    {"EDEN_NX2_WORKER_SPIN", "20"},
     {"FRITCHII_BANK_FLAGGED", "1"},
-    {"EDEN_NX2_EXP47", "1"},
-    {"EDEN_NX2_EXP15", "1"},
-    {"EDEN_NX2_EXP38", "1"},
-    {"EDEN_NX2_EXP44", "1"},
-    {"EDEN_NX2_EXP46", "1"},
+    {"EDEN_NX2_SPLIT", "2"},              {"EDEN_NX2_FENCE_BATCH", "1"},
     // Recompiler
     {"FRITCHII_JIT_INDIRECT_CACHE", "2"}, {"FRITCHII_JIT_RSQRT_ZERO", "2"},
     {"FRITCHII_JIT_NO_FRAME_POINTER", "1"}, {"FRITCHII_JIT_FLAG_BRANCH", "2"},
-    {"FRITCHII_JIT_FAR_CODE", "1"},       {"FRITCHII_JIT_CHAIN", "6"},
+    {"FRITCHII_JIT_FAR_CODE", "1"},
+#if defined(_WIN32) || defined(__clang__)
+    // Linux builds use Clang like Fritchii's (2.0.4). The 0x4 jumps first blamed on chaining were
+    // the zero-page trim erasing live memory (fixed in 2.0.2).
+    {"FRITCHII_JIT_CHAIN", "6"},
+#else
+    // GCC 13 builds broke chained code on Linux (games jumped to 0x4, 2026-11-23): off with GCC.
+    // FRITCHII_JIT_CHAIN=6 in the environment still turns it on for tests.
+    {"FRITCHII_JIT_CHAIN", "0"},
+#endif
     {"FRITCHII_JIT_BLOCK_LIST", "1"},     {"FRITCHII_JIT_INLINE_CNTPCT", "1"},
     {"FRITCHII_JIT_STATE_REFS", "1"},     {"FRITCHII_JIT_SHARED", "1"},
     {"FRITCHII_STORE_MEMO", "2"},
-    // GPU front and back optimizations
+    // GPU front and back
+    {"EDEN_NX2_EXP37", "1"},              {"EDEN_NX2_EXP103", "64"},
+    {"EDEN_NX2_EXP123", "3"},             {"EDEN_NX2_LIGHT_TABLE_ARRAYS", "1"},
     {"FRITCHII_MEMSTAGE_TICKS", "1"},     {"FRITCHII_STAMP_READ_PAGES", "2"},
-    {"FRITCHII_NOTED_FAST", "1"},         {"FRITCHII_FRONT_ASYNC_TABLE", "1"},
+    {"FRITCHII_LIST_COPY_SKIP", "1"},     {"FRITCHII_DISPATCH_WALK_SUMMARY", "1"},
+    {"FRITCHII_FRONT_CALL_LEAN", "1"},    {"FRITCHII_FRONT_LIST_LANE", "3"},
+    {"FRITCHII_NOTED_FAST", "1"},         {"FRITCHII_FRONT_TRIM_RANGE", "1"},
+    {"FRITCHII_FRONT_TRIM_QMD", "1"},     {"FRITCHII_FRONT_ASYNC_TABLE", "1"},
     {"FRITCHII_DEPTH_POOL_BIG", "1"},     {"FRITCHII_RAM_GPU_ENTRIES", "1"},
     {"FRITCHII_SMALL_CARD", "2"},         {"FRITCHII_READ_SIDE_COPY", "3"},
-    {"FRITCHII_GPU_SIBLINGS_FREE", "1"},
-    // Async compute skip & Relocation memory
+    {"FRITCHII_GPU_SIBLINGS_FREE", "1"},  {"FRITCHII_PACE_FIX", "3"},
+    {"FRITCHII_HOST_ZSTD", "3"},
+    // One follower (E/R GPU threads)
+    {"FRITCHII_ONEF_LEAN", "1"},          {"FRITCHII_ONEF_AHEAD", "0"},
+    {"FRITCHII_ONEF_POSTED", "1"},        {"FRITCHII_ONEF_COPY_E", "1"},
+    {"FRITCHII_ONEF_UNLEND", "55"},       {"FRITCHII_ONEF_GATHER_E", "1"},
+    {"FRITCHII_ONEF_OP_CLEAR", "1"},      {"FRITCHII_ONEF_OP_INVAL", "1"},
+    {"FRITCHII_ONEF_POST_FENCE", "1"},    {"FRITCHII_ONEF_FLUSH_E", "1"},
+    {"FRITCHII_ONEF_OP_DMA", "1"},        {"FRITCHII_ONEF_OP_LISTKEEP", "1"},
+    {"FRITCHII_ONEF_SEM_E", "1"},         {"FRITCHII_ONEF_UNLENT_RESET", "1"},
+    {"FRITCHII_ONEF_UNLENT_VALUES", "1"}, {"FRITCHII_ONEF_BIND_SEED", "1"},
+    {"FRITCHII_ONEF_OP_DISPATCH", "7"},   {"FRITCHII_ONEF_UNION_FILTER", "1"},
+    {"FRITCHII_ONEF_SOFT_RELEASE_E", "1"}, {"FRITCHII_ONEF_POST_FENCE_REPORT", "1"},
+    {"FRITCHII_ONEF_CARRY_OPS", "1"},     {"FRITCHII_ONEF_KEY_KEEP", "2"},
+    {"FRITCHII_ONEF_CB_LEAN", "3"},       {"FRITCHII_ONEF_DISPATCH_RANGES", "1"},
+    {"FRITCHII_ONEF_POST_IDLE", "2"},     {"FRITCHII_ONEF_RAISE_AFTER_LEND", "1"},
     {"FRITCHII_ASYNC_COMPUTE_SKIP", "1"},
-    {"EDEN_NX2_ASYNC_COMPUTE_SKIP", "1"},
-    {"FRITCHII_RELOCATION_MEMORY", "1"},
-    {"EDEN_NX2_RELOCATION_MEMORY", "1"},
-    // Pot room fixes
     {"FRITCHII_COVERED_RETIRE", "4"},
-    {"EDEN_NX2_COVERED_RETIRE", "4"},
     {"FRITCHII_COLLECT_LAND_UNDER", "1"},
-    {"EDEN_NX2_COLLECT_LAND_UNDER", "1"},
-    // High refresh uncap & lean report wait (stops thread stalls in towns)
-    {"FRITCHII_REPORT_WAIT", "1"},
-    {"EDEN_NX2_EXP30", "1"},
-    {"FRITCHII_HOSTTIMING_PRIORITY", "1"},
-    {"FRITCHII_LOST_WRITEBACK", "1024"},
-    {"EDEN_NX2_OOT_HIGH_REFRESH", "1"},
-    {"EDEN_NX2_OOT_HIGH_REFRESH_UNLIMITED", "1"},
 #ifdef _WIN32
-    // Windows optimizations
-    {"FRITCHII_GPU_PRIORITY", "2"},
+    {"FRITCHII_JIT_PIN", "1"},            {"FRITCHII_JIT_PIN_REGS", "x8,x0"},
+    {"FRITCHII_ONEF_PIN", "2"},           {"FRITCHII_GPU_PRIORITY", "2"},
     {"FRITCHII_ZERO_TRIM_BATCH", "1"},    {"FRITCHII_ZERO_TRIM_CHUNK", "1"},
-    {"FRITCHII_ZERO_UPLOAD", "1"},
+    {"FRITCHII_ZERO_UPLOAD", "1"},        {"FRITCHII_REPORT_WAIT", "1"},
+    {"FRITCHII_FENCE_COPY_UNLOCKED", "1"},
 #endif
 };
 
@@ -384,7 +395,10 @@ static void LoadNx2Switches(const char* argv0) {
     if (!std::filesystem::exists(user_file)) {
         user_file = Nx2LegacyUserSwitchFile();
     }
-    const std::string hybrid_note = RetireHybridCoresOff(user_file);
+    std::string hybrid_note = RetireHybridCoresOff(user_file);
+    if (const std::string zstd_note = RetireHostZstdOff(user_file); !zstd_note.empty()) {
+        hybrid_note += (hybrid_note.empty() ? "" : "; ") + zstd_note;
+    }
     {
         std::map<std::string, std::string> file;
         ParseSwitchFile(user_file, file);
@@ -432,6 +446,16 @@ static void LoadNx2Switches(const char* argv0) {
 }
 
 int main(int argc, char* argv[]) {
+    int scs_exit_code = 0;
+    if (LichiiUi::HandleScsKillerCli(argc, argv, &scs_exit_code)) {
+        return scs_exit_code;
+    }
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--prepare-shaders") == 0) {
+            qputenv("EDEN_NX2_SCS_STDOUT_PROGRESS", "1");
+            qputenv("DEKUBI_ALLOW_MULTIPLE_INSTANCES", "1");
+        }
+    }
 #ifdef _WIN32
     // Single-instance guard: prevent launching a second instance of Dekubi
     HANDLE single_instance_mutex = nullptr;
@@ -466,6 +490,7 @@ int main(int argc, char* argv[]) {
 #endif
     LoadNx2Switches(argv[0]);
     DeviceTier::Apply();
+    LichiiUi::CheckScsDriverUpdateOnStartup();
     // Dekubi: NVIDIA's driver shader cache must hold OoT's ~120,000 prepared pipelines. Its size
     // is a Control Panel setting newer drivers no longer show ("Shader Cache Size"); the driver
     // also reads these variables, for this process only (nothing system-wide changes). A value
@@ -620,10 +645,4 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 }
-
-#include <cstdint>
-#include <cstring>
-#include <utility>
-
-
 

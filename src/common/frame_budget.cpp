@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/lowend_sim.h"
 #include "common/frame_budget.h"
 
 #include <algorithm>
@@ -13,12 +14,12 @@
 #include <windows.h>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <intrin.h>
-#define DEKUBI_BUDGET_CYCLES 1
+#define FRITCHII_BUDGET_CYCLES 1
 #endif
 #elif defined(__linux__)
 #include <pthread.h>
 #include <time.h>
-#define DEKUBI_BUDGET_CLOCKID 1
+#define FRITCHII_BUDGET_CLOCKID 1
 #endif
 
 namespace Common::FrameBudget {
@@ -33,7 +34,7 @@ struct Entry {
     u64 last{};
 #ifdef _WIN32
     HANDLE handle{};
-#elif defined(DEKUBI_BUDGET_CLOCKID)
+#elif defined(FRITCHII_BUDGET_CLOCKID)
     clockid_t clock{};
 #endif
 };
@@ -46,12 +47,12 @@ struct Window {
     std::chrono::steady_clock::time_point wall{};
     u64 gpu_ns{};
     u64 process_ns{};
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
     u64 tsc{};
 #endif
 };
 Window g_window;
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
 /// Thread cycle counts follow the TSC on x64 Windows; if a share ever comes out well over 1 they
 /// don't on this machine, and the thread times are used instead (15.6 ms steps, fine over 1 s).
 bool g_cycles_bad{};
@@ -84,7 +85,7 @@ bool ReadThread(const Entry& entry, u64& value) {
     if (WaitForSingleObject(entry.handle, 0) == WAIT_OBJECT_0) {
         return false;
     }
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
     if (!g_cycles_bad) {
         ULONG64 cycles{};
         if (!QueryThreadCycleTime(entry.handle, &cycles)) {
@@ -100,7 +101,7 @@ bool ReadThread(const Entry& entry, u64& value) {
     }
     value = (FileTimeValue(kernel) + FileTimeValue(user)) * 100;
     return true;
-#elif defined(DEKUBI_BUDGET_CLOCKID)
+#elif defined(FRITCHII_BUDGET_CLOCKID)
     timespec time{};
     if (clock_gettime(entry.clock, &time) != 0) {
         return false;
@@ -145,7 +146,7 @@ void StartWindow(Window& window) {
     window.wall = std::chrono::steady_clock::now();
     window.gpu_ns = Detail::g_gpu_busy_ns.load(std::memory_order_relaxed);
     window.process_ns = ProcessCpuNs();
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
     window.tsc = __rdtsc();
 #endif
 }
@@ -164,7 +165,7 @@ void RegisterThread(const char* name) {
                          0)) {
         return;
     }
-#elif defined(DEKUBI_BUDGET_CLOCKID)
+#elif defined(FRITCHII_BUDGET_CLOCKID)
     if (pthread_getcpuclockid(pthread_self(), &entry.clock) != 0) {
         return;
     }
@@ -206,7 +207,7 @@ Sample Take() {
     const double wall_ns =
         std::chrono::duration<double, std::nano>(now.wall - last.wall).count();
     double thread_scale = wall_ns; // thread readings per wall time
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
     if (!g_cycles_bad) {
         thread_scale = static_cast<double>(now.tsc - last.tsc);
     }
@@ -235,7 +236,7 @@ Sample Take() {
         double& group = sample.busy[static_cast<size_t>(entry.group)];
         group = (std::max)(group, share);
     }
-#ifdef DEKUBI_BUDGET_CYCLES
+#ifdef FRITCHII_BUDGET_CYCLES
     if (max_share > 1.05 && !g_cycles_bad) {
         // Cycle counts don't follow the TSC here: thread times from the next window on.
         g_cycles_bad = true;
@@ -257,7 +258,7 @@ Sample Take() {
     if (gpu_state == 1 && now.gpu_ns >= last.gpu_ns) {
         sample.gpu = (std::min)(static_cast<double>(now.gpu_ns - last.gpu_ns) / wall_ns, 1.0);
     }
-    const unsigned cpus = std::thread::hardware_concurrency();
+    const unsigned cpus = Common::LowEndSim::LogicalProcessors();
     if (now.process_ns != 0 && now.process_ns >= last.process_ns && cpus != 0) {
         sample.cpu = (std::min)(
             static_cast<double>(now.process_ns - last.process_ns) / (wall_ns * cpus), 1.0);

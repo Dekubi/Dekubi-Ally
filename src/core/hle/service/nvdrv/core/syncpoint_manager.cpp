@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: 2022 dekubi Emulator Project
 // SPDX-FileCopyrightText: 2022 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -133,4 +132,3 @@ NvFence SyncpointManager::GetSyncpointFence(u32 id) {
 }
 
 } // namespace Service::Nvidia::NvCore
-

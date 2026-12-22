@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2018 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/crypto/encryption_layer.h"
@@ -39,4 +38,3 @@ bool EncryptionLayer::Rename(std::string_view name) {
     return base->Rename(name);
 }
 } // namespace Core::Crypto
-

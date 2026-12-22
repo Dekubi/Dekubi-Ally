@@ -3,6 +3,7 @@
 #include "yuzu/dekubi/dekubi_ui.h"
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <map>
 #include <string_view>
@@ -32,8 +33,26 @@
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QUrl>
+#include <QDialog>
+#include <QLabel>
+#include <QGuiApplication>
+#include <QElapsedTimer>
+#include <QRegularExpression>
+#include <QKeyEvent>
+#include <QTimer>
+#include <QPointer>
+#include <QHBoxLayout>
+#include <QStackedWidget>
+#include <QListWidget>
 #include <QScrollArea>
+#include <QScroller>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QScrollerProperties>
 #include <QStyleFactory>
+#include <QVBoxLayout>
 
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
@@ -105,6 +124,25 @@ public:
         }
         return QProxyStyle::styleHint(hint, option, widget, data);
     }
+    int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
+                    const QWidget* widget = nullptr) const override {
+        switch (metric) {
+        case PM_ScrollBarExtent:
+            return 14;
+        case PM_ButtonMargin:
+            return 8;
+        case PM_IndicatorWidth:
+        case PM_IndicatorHeight:
+        case PM_ExclusiveIndicatorWidth:
+        case PM_ExclusiveIndicatorHeight:
+            return 20;
+        case PM_SliderThickness:
+        case PM_SliderLength:
+            return 24;
+        default:
+            return QProxyStyle::pixelMetric(metric, option, widget);
+        }
+    }
 };
 
 QPixmap DrawFallbackGlyph(const QString& name, const QColor& color, int px) {
@@ -161,6 +199,40 @@ QPixmap DrawFallbackGlyph(const QString& name, const QColor& color, int px) {
         p.drawRoundedRect(QRectF(3, 4, 18, 13), 4.0, 4.0); p.drawLine(QPointF(7, 17), QPointF(5, 21)); p.drawLine(QPointF(5, 21), QPointF(11, 17));
     } else if (name == QStringLiteral("heart")) {
         QPainterPath heart; heart.moveTo(12, 20); heart.cubicTo(4, 14, 3, 8, 7.5, 5.5); heart.cubicTo(10, 4.2, 12, 6.5, 12, 7.5); heart.cubicTo(12, 6.5, 14, 4.2, 16.5, 5.5); heart.cubicTo(21, 8, 20, 14, 12, 20); p.drawPath(heart);
+    } else if (name == QStringLiteral("settings-display")) {
+        // PS5-style settings categories (2.0.7).
+        p.drawRoundedRect(QRectF(2, 3, 20, 14), 2.0, 2.0);
+        p.drawLine(QPointF(8, 21), QPointF(16, 21)); p.drawLine(QPointF(12, 17), QPointF(12, 21));
+    } else if (name == QStringLiteral("settings-gamepad")) {
+        QPainterPath pad; pad.moveTo(6.7, 5); pad.lineTo(17.3, 5); pad.cubicTo(19.3, 5, 21, 6.5, 21.3, 8.5);
+        pad.lineTo(22.1, 14.5); pad.cubicTo(22.4, 16.8, 19.6, 18.1, 18, 16.5); pad.lineTo(15.5, 14);
+        pad.lineTo(8.5, 14); pad.lineTo(6, 16.5); pad.cubicTo(4.4, 18.1, 1.6, 16.8, 1.9, 14.5);
+        pad.lineTo(2.7, 8.5); pad.cubicTo(3, 6.5, 4.7, 5, 6.7, 5); p.drawPath(pad);
+        p.drawLine(QPointF(6, 10), QPointF(10, 10)); p.drawLine(QPointF(8, 8), QPointF(8, 12));
+        p.drawPoint(QPointF(15, 11)); p.drawPoint(QPointF(18, 9));
+    } else if (name == QStringLiteral("settings-audio")) {
+        QPolygonF cone; cone << QPointF(11, 5) << QPointF(6, 9) << QPointF(2, 9) << QPointF(2, 15) << QPointF(6, 15) << QPointF(11, 19);
+        p.drawPolygon(cone);
+        p.drawArc(QRectF(10.5, 8.5, 7, 7), -60 * 16, 120 * 16);
+        p.drawArc(QRectF(9, 5, 14, 14), -60 * 16, 120 * 16);
+    } else if (name == QStringLiteral("settings-system")) {
+        p.drawRoundedRect(QRectF(5, 5, 14, 14), 2.0, 2.0); p.drawRect(QRectF(9, 9, 6, 6));
+        for (const qreal v : {9.0, 15.0}) {
+            p.drawLine(QPointF(v, 2), QPointF(v, 5)); p.drawLine(QPointF(v, 19), QPointF(v, 22));
+            p.drawLine(QPointF(2, v), QPointF(5, v)); p.drawLine(QPointF(19, v), QPointF(22, v));
+        }
+    } else if (name == QStringLiteral("settings-advanced")) {
+        p.drawLine(QPointF(4, 21), QPointF(4, 14)); p.drawLine(QPointF(4, 10), QPointF(4, 3));
+        p.drawLine(QPointF(12, 21), QPointF(12, 12)); p.drawLine(QPointF(12, 8), QPointF(12, 3));
+        p.drawLine(QPointF(20, 21), QPointF(20, 16)); p.drawLine(QPointF(20, 12), QPointF(20, 3));
+        p.drawLine(QPointF(1, 14), QPointF(7, 14)); p.drawLine(QPointF(9, 8), QPointF(15, 8));
+        p.drawLine(QPointF(17, 16), QPointF(23, 16));
+    } else if (name == QStringLiteral("scskiller")) {
+        // SCSKiller's own icon (2.0.7; it shared Settings' sliders): a lightning bolt.
+        QPolygonF bolt;
+        bolt << QPointF(13, 2) << QPointF(4, 14) << QPointF(11, 14) << QPointF(10, 22)
+             << QPointF(20, 9) << QPointF(13, 9);
+        p.drawPolygon(bolt);
     } else {
         p.drawEllipse(QPointF(12, 12), 8, 8);
     }
@@ -263,11 +335,11 @@ QIcon Icon(const QString& name, int px) {
     if (!file.open(QFile::ReadOnly)) {
         return {};
     }
-    const QByteArray svg = file.readAll();
+    QByteArray svg = file.readAll();
     QIcon icon;
-    const QPixmap idle = RenderSvg(svg, IconIdle, px);
-    const QPixmap hover = RenderSvg(svg, Text, px);
-    const QPixmap on = RenderSvg(svg, Accent, px);
+    const QPixmap idle = RenderSvg(svg, IconIdle, px, name);
+    const QPixmap hover = RenderSvg(svg, Text, px, name);
+    const QPixmap on = RenderSvg(svg, Accent, px, name);
     icon.addPixmap(idle, QIcon::Normal, QIcon::Off);
     icon.addPixmap(hover, QIcon::Active, QIcon::Off);
     icon.addPixmap(on, QIcon::Normal, QIcon::On);
@@ -283,7 +355,7 @@ QIcon Glyph(const QString& name, unsigned rgb, int px) {
     if (!file.open(QFile::ReadOnly)) {
         return {};
     }
-    return QIcon(RenderSvg(file.readAll(), QColor::fromRgb(rgb), px));
+    return QIcon(RenderSvg(file.readAll(), QColor::fromRgb(rgb), px, name));
 }
 
 void RestructureMenus(Ui::MainWindow& ui, QMainWindow& window, const MenuHooks& hooks) {
@@ -558,6 +630,32 @@ QPushButton* MakeGraphicsButton(QWidget* parent, GraphicsHooks hooks) {
     return button;
 }
 
+namespace {
+/// 3.0.1: hands the settings dialog's navigation keys past a page's scroll area.
+class SettingsKeyForwarder final : public QObject {
+public:
+    /// with_left: also Left (the scroll area); an option keeps Left (a slider's step).
+    SettingsKeyForwarder(QObject* parent, bool with_left)
+        : QObject(parent), forward_left{with_left} {}
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent*>(event)->key();
+            if ((forward_left && key == Qt::Key_Left) || key == Qt::Key_PageUp ||
+                key == Qt::Key_PageDown) {
+                if (auto* const widget = qobject_cast<QWidget*>(watched)) {
+                    QCoreApplication::sendEvent(widget->window(), event);
+                    return true;
+                }
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    bool forward_left;
+};
+} // namespace
+
 QWidget* SettingsPage(QWidget* page) {
     if (!Enabled() || !page) {
         return page;
@@ -573,7 +671,380 @@ QWidget* SettingsPage(QWidget* page) {
     area->setWidget(page);
     area->setAccessibleName(page->accessibleName());
     page->setProperty("LichiiScroll", QVariant::fromValue<QObject*>(area));
+    // 3.0.1: swipe to scroll on a touch screen, and the page follows the controller / keyboard
+    // focus (as the 2.0.7 screens did). Vertical only (a horizontal drag stays a slider's), and
+    // not on a page with its own touch scrolling (per-game Add-Ons list).
+    bool nested_scroller = false;
+    for (const QAbstractScrollArea* inner : page->findChildren<QAbstractScrollArea*>()) {
+        nested_scroller = nested_scroller || QScroller::hasScroller(inner->viewport());
+    }
+    if (!nested_scroller) {
+        QScroller::grabGesture(area->viewport(), QScroller::TouchGesture);
+        if (QScroller* const scroller = QScroller::scroller(area->viewport())) {
+            QScrollerProperties props = scroller->scrollerProperties();
+            props.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,
+                                  QVariant::fromValue(QScrollerProperties::OvershootAlwaysOff));
+            scroller->setScrollerProperties(props);
+        }
+    }
+    // The scroll area would take Left / PageUp / PageDown (controller: back to the category
+    // list, LB / RB tabs) for its own scrolling: they go to the dialog instead.
+    area->installEventFilter(new SettingsKeyForwarder(area, true));
+    // A focused drop-down, spin box or slider would take PageUp / PageDown (LB / RB) as a value
+    // change: those keys switch tabs instead.
+    auto* const option_keys = new SettingsKeyForwarder(area, false);
+    for (QWidget* const widget : page->findChildren<QWidget*>()) {
+        if (qobject_cast<QComboBox*>(widget) || qobject_cast<QAbstractSpinBox*>(widget) ||
+            qobject_cast<QAbstractSlider*>(widget)) {
+            widget->installEventFilter(option_keys);
+        }
+    }
+    QObject::connect(qApp, &QApplication::focusChanged, area, [area](QWidget*, QWidget* now) {
+        if (now && area->widget() && area->widget()->isAncestorOf(now)) {
+            area->ensureWidgetVisible(now, 24, 48);
+        }
+    });
     return area;
+}
+
+namespace {
+/// One page of a category in its own scroll area: touch swipe scrolling, and the page follows the
+/// controller / keyboard focus.
+QScrollArea* SettingsScroll(QWidget* page) {
+    auto* area = new QScrollArea;
+    area->setFrameShape(QFrame::NoFrame);
+    area->setWidgetResizable(true);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setWidget(page);
+    area->setAccessibleName(page->accessibleName());
+    // The dialog's tab widget hid every page but its current one, and an explicitly hidden
+    // widget stays hidden in a new parent.
+    page->setVisible(true);
+    QScroller::grabGesture(area->viewport(), QScroller::TouchGesture);
+    QObject::connect(qApp, &QApplication::focusChanged, area, [area](QWidget*, QWidget* now) {
+        if (now && area->widget() && area->widget()->isAncestorOf(now)) {
+            area->ensureWidgetVisible(now, 24, 48);
+        }
+    });
+    return area;
+}
+} // namespace
+
+// PS5-style category (2.0.7): with several pages, a sub-section list (LichiiSubList) next to the
+// selected page; with one page, the page alone. Built once per key, owned by `owner`.
+QWidget* SettingsCategory(QWidget* owner, const QString& key, const QList<QWidget*>& pages) {
+    if (!owner || pages.isEmpty()) {
+        return nullptr;
+    }
+    const QByteArray property = QString(QStringLiteral("LichiiCategory_") + key).toUtf8();
+    if (auto* built = qobject_cast<QWidget*>(owner->property(property).value<QObject*>())) {
+        return built;
+    }
+    QWidget* category = nullptr;
+    if (pages.size() == 1) {
+        category = SettingsScroll(pages.front());
+    } else {
+        category = new QWidget;
+        auto* row = new QHBoxLayout(category);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(12);
+        auto* sections = new QListWidget;
+        sections->setObjectName(QStringLiteral("LichiiSubList"));
+        sections->setFixedWidth(220);
+        sections->setFrameShape(QFrame::NoFrame);
+        auto* stack = new QStackedWidget;
+        for (QWidget* const page : pages) {
+            sections->addItem(page->accessibleName());
+            stack->addWidget(SettingsScroll(page));
+        }
+        QObject::connect(sections, &QListWidget::currentRowChanged, stack,
+                         &QStackedWidget::setCurrentIndex);
+        sections->setCurrentRow(0);
+        row->addWidget(sections);
+        row->addWidget(stack, 1);
+    }
+    category->setAccessibleName(key);
+    category->setParent(owner);
+    owner->setProperty(property, QVariant::fromValue<QObject*>(category));
+    return category;
+}
+
+bool EmbedScreens() {
+#ifdef _WIN32
+    // Windows places a frameless window exactly; DEKUBI_EMBED_SCREENS=1 embeds anyway.
+    return qEnvironmentVariableIntValue("DEKUBI_EMBED_SCREENS") != 0;
+#else
+    return qEnvironmentVariable("DEKUBI_EMBED_SCREENS") != QStringLiteral("0");
+#endif
+}
+
+namespace {
+/// Keeps a frameless dialog over its host window's inside.
+class HostCover final : public QObject {
+public:
+    HostCover(QDialog* dialog_, QWidget* host_) : QObject(dialog_), dialog{dialog_}, host{host_} {
+        host->installEventFilter(this);
+        Cover();
+    }
+    void Cover() {
+        const QRect inside = host->contentsRect();
+        dialog->setGeometry(dialog->isWindow()
+                                ? QRect{host->mapToGlobal(inside.topLeft()), inside.size()}
+                                : inside);
+        dialog->raise();
+        // The content stays a centred column (like a PS5 page), not stretched across a wide
+        // window.
+        if (QLayout* const layout = dialog->layout()) {
+            const int pad = (std::max)(32, (inside.width() - 920) / 2);
+            const QMargins old = layout->contentsMargins();
+            layout->setContentsMargins(pad, old.top(), pad, old.bottom());
+        }
+    }
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (object == host && (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
+                               event->type() == QEvent::WindowStateChange)) {
+            Cover();
+        }
+        return QObject::eventFilter(object, event);
+    }
+
+private:
+    QDialog* dialog;
+    QWidget* host;
+};
+} // namespace
+
+void ShowInsideMainWindow(QDialog* dialog) {
+    if (!Enabled() || !dialog || !dialog->parentWidget()) {
+        return;
+    }
+    QWidget* const host = dialog->parentWidget()->window();
+    if (EmbedScreens()) {
+        // Part of Dekubi's window itself: Wayland (Bazzite, KDE, GNOME) lets no app place a
+        // window of its own over another, so a frameless window opened anywhere. exec() runs
+        // the same on a child dialog.
+        dialog->setParent(host, Qt::Widget);
+        dialog->setAutoFillBackground(true);
+        // Native, so it stacks above the game's own (Vulkan) render window.
+        dialog->setAttribute(Qt::WA_NativeWindow);
+    } else {
+        dialog->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    }
+    dialog->setMinimumSize(0, 0); // the host's size wins (a 7" handheld window included)
+    new HostCover(dialog, host);
+}
+
+namespace {
+/// Keys for the menu screen: B / Escape goes back a level or closes; Right / A opens.
+class MenuScreenKeys final : public QObject {
+public:
+    MenuScreenKeys(QObject* parent, std::function<bool(QKeyEvent*)> handler)
+        : QObject(parent), handle{std::move(handler)} {}
+    bool eventFilter(QObject*, QEvent* event) override {
+        return event->type() == QEvent::KeyPress && handle(static_cast<QKeyEvent*>(event));
+    }
+
+private:
+    std::function<bool(QKeyEvent*)> handle;
+};
+} // namespace
+
+void ShowMenuScreen(QWidget* parent, const QString& title, const QList<QAction*>& actions) {
+    QDialog dialog(parent);
+    dialog.setStyleSheet(SettingsStyle(parent));
+    auto* column = new QVBoxLayout(&dialog);
+    column->setContentsMargins(32, 0, 32, 28);
+    auto* heading = new QLabel(title, &dialog);
+    heading->setObjectName(QStringLiteral("LichiiSettingsTitle"));
+    // Touch / mouse: Back (inside a sub-menu) and Close, top right.
+    auto* title_row = new QHBoxLayout;
+    auto* back_button = new QPushButton(QObject::tr("‹ Back"), &dialog);
+    back_button->setObjectName(QStringLiteral("LichiiScreenButton"));
+    back_button->setFocusPolicy(Qt::NoFocus);
+    auto* close_button = new QPushButton(QObject::tr("✕ Close"), &dialog);
+    close_button->setObjectName(QStringLiteral("LichiiScreenButton"));
+    close_button->setFocusPolicy(Qt::NoFocus);
+    // Not the dialog's default button: Enter belongs to the list's selected row.
+    back_button->setAutoDefault(false);
+    close_button->setAutoDefault(false);
+    QObject::connect(close_button, &QPushButton::clicked, &dialog, &QDialog::reject);
+    title_row->addWidget(heading);
+    title_row->addStretch();
+    title_row->addWidget(back_button);
+    title_row->addWidget(close_button);
+    column->addLayout(title_row);
+    auto* list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("selectorList")); // the Settings category look
+    list->setIconSize(QSize{22, 22});
+    list->setFixedWidth(std::clamp(parent ? parent->window()->width() * 60 / 100 : 760, 420, 820));
+    column->addWidget(list, 1, Qt::AlignHCenter);
+    QScroller::grabGesture(list->viewport(), QScroller::TouchGesture);
+    dialog.setFocusProxy(list); // the D-pad and Enter always reach the rows
+
+    std::vector<std::pair<QString, QList<QAction*>>> levels; // the screens opened, for B
+    QPointer<QAction> chosen;
+    const auto fill = [&](const QString& name, const QList<QAction*>& entries) {
+        heading->setText(name);
+        list->clear();
+        for (QAction* const action : entries) {
+            if (action->isSeparator() || !action->isVisible() || action->text().isEmpty()) {
+                continue;
+            }
+            QString text = action->text();
+            text.remove(QLatin1Char('&'));
+            if (action->menu()) {
+                text += QStringLiteral("  ›");
+            } else if (action->isCheckable() && action->isChecked()) {
+                text += QStringLiteral("  ✓");
+            }
+            auto* item = new QListWidgetItem(action->icon(), text, list);
+            item->setData(Qt::UserRole, QVariant::fromValue<QObject*>(action));
+            if (!action->isEnabled()) {
+                item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+            }
+        }
+        // A Close row too, for the D-pad and A (the Close button is for touch and mouse).
+        auto* close_row = new QListWidgetItem(QObject::tr("✕ Close"), list);
+        close_row->setData(Qt::UserRole + 1, true);
+        list->setCurrentRow(0);
+        list->setFocus(Qt::TabFocusReason);
+        back_button->setVisible(name != title);
+    };
+    const auto open = [&](QListWidgetItem* item) {
+        if (!item || !(item->flags() & Qt::ItemIsEnabled)) {
+            return;
+        }
+        if (item->data(Qt::UserRole + 1).toBool()) {
+            dialog.reject();
+            return;
+        }
+        auto* action = qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>());
+        if (!action) {
+            return;
+        }
+        if (QMenu* const sub = action->menu()) {
+            levels.emplace_back(heading->text(), QList<QAction*>{});
+            fill(action->text().remove(QLatin1Char('&')), sub->actions());
+            return;
+        }
+        chosen = action;
+        dialog.accept();
+    };
+    std::vector<QList<QAction*>> shown{actions}; // what each level lists
+    QElapsedTimer last_click;
+    QObject::connect(list, &QListWidget::itemClicked, &dialog, [&](QListWidgetItem* item) {
+        last_click.start();
+        const bool sub = item && qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>()) &&
+                         qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>())->menu();
+        if (sub) {
+            shown.push_back(qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>())
+                                ->menu()->actions());
+        }
+        LOG_INFO(Frontend, "Menu screen: item clicked ({})", item ? item->text().toStdString() : "none");
+        open(item);
+    });
+    // Enter / A on the selected row (also when the key reaches the list as "activated").
+    QObject::connect(list, &QListWidget::itemActivated, &dialog, [&](QListWidgetItem* item) {
+        // KDE (Bazzite) activates on a single click too: the click already opened it.
+        if (QGuiApplication::mouseButtons() != Qt::NoButton ||
+            (last_click.isValid() && last_click.elapsed() < 400)) {
+            return;
+        }
+        auto* action = item ? qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>())
+                            : nullptr;
+        if (action && action->menu()) {
+            shown.push_back(action->menu()->actions());
+        }
+        open(item);
+    });
+    list->installEventFilter(new MenuScreenKeys(&dialog, [&](QKeyEvent* key) {
+        const int k = key->key();
+        if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Right ||
+            k == Qt::Key_Space) {
+            QListWidgetItem* const item = list->currentItem();
+            auto* action = item ? qobject_cast<QAction*>(item->data(Qt::UserRole).value<QObject*>())
+                                : nullptr;
+            if (action && action->menu()) {
+                shown.push_back(action->menu()->actions());
+            }
+            LOG_INFO(Frontend, "Menu screen: key {:#x} on {}", k, item ? item->text().toStdString() : "none");
+            open(item);
+            return true;
+        }
+        if (k == Qt::Key_Escape || k == Qt::Key_Left || k == Qt::Key_Backspace) {
+            if (levels.empty()) {
+                dialog.reject();
+            } else {
+                const QString back_title = levels.back().first;
+                levels.pop_back();
+                shown.pop_back();
+                fill(back_title, shown.back());
+            }
+            return true;
+        }
+        return false;
+    }));
+    QObject::connect(back_button, &QPushButton::clicked, &dialog, [&] {
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(list, &escape);
+    });
+    fill(title, actions);
+    ShowInsideMainWindow(&dialog);
+    dialog.exec();
+    if (chosen) {
+        // After the screen is gone: the action may open a dialog of its own.
+        QTimer::singleShot(0, chosen.data(), [action = chosen] {
+            if (action) {
+                action->trigger();
+            }
+        });
+    }
+}
+
+QString SettingsStyle(const QWidget* reference) {
+    // PS5-style rows and focus (2.0.7; drafted by the local Ollama worker). Sizes follow the
+    // window's height in logical pixels (so the desktop's scaling counts): full size from
+    // 1000 px up, down to 70% on small screens (a ROG Ally at 1080p and 150% has ~720).
+    const int height = reference && reference->window() ? reference->window()->height() : 1000;
+    const double scale = std::clamp(height / 1000.0, 0.7, 1.0);
+    const auto px = [scale](int value) { return QString::number(qRound(value * scale)); };
+    QString style = QStringLiteral(R"(
+QPushButton#LichiiScreenButton { font-size: @16px; padding: @6px @16px; min-height: @40px;
+  border-radius: @20px; }
+QLabel#LichiiSettingsTitle { color: #f4f4f6; font-size: @30px; font-weight: 400;
+  padding: @18px 8px @14px 8px; }
+QListWidget#selectorList { border: none; background-color: transparent; font-size: @18px; }
+QListWidget#selectorList::item { padding: @16px @18px; margin: 0; border: 2px solid transparent;
+  border-bottom: 1px solid rgba(255, 255, 255, 22); border-radius: 0; color: #e8e8ee; }
+QListWidget#selectorList::item:hover { background: rgba(255, 255, 255, 10); }
+QListWidget#selectorList::item:selected { background: rgba(34, 197, 94, 26);
+  border: 2px solid #4ade80; border-radius: 8px; color: white; }
+QListWidget#LichiiSubList { border: none; background-color: transparent; font-size: @17px; }
+QListWidget#LichiiSubList::item { padding: @14px 8px; border: none; color: #6e6e7a; }
+QListWidget#LichiiSubList::item:hover { color: #b8b8c2; }
+QListWidget#LichiiSubList::item:selected { background: transparent; color: white; border: none; }
+QListWidget#selectorList:focus, QListWidget#LichiiSubList:focus { border: none; }
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QPushButton { min-height: @40px; }
+QCheckBox, QRadioButton { min-height: @36px; }
+QCheckBox::indicator, QRadioButton::indicator { width: @22px; height: @22px; }
+QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus, QPushButton:focus,
+QCheckBox:focus, QRadioButton:focus, QSlider:focus {
+  border: 2px solid #4ade80; background-color: rgba(34, 197, 94, 31); border-radius: 8px;
+}
+QLabel#LichiiSettingsHeading { color: #4ade80; font-size: @18px; font-weight: 600; }
+)");
+    // "@Npx" -> the scaled size.
+    static const QRegularExpression sized(QStringLiteral(R"(@(\d+)px)"));
+    QString out;
+    qsizetype last = 0;
+    for (auto it = sized.globalMatch(style); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        out += style.mid(last, match.capturedStart() - last);
+        out += px(match.captured(1).toInt()) + QStringLiteral("px");
+        last = match.capturedEnd();
+    }
+    out += style.mid(last);
+    return out;
 }
 
 const char* LoadingBarStyle() {
@@ -767,6 +1238,89 @@ bool ClearOcarinaGameOverrides() {
     LOG_INFO(Frontend, "Ocarina of Time's game-specific settings back on the global ones: {}",
              ok ? "done" : "failed");
     return ok;
+}
+
+QPixmap GenerateStyledCover(const QString& title, unsigned long long program_id, int width, int height, int radius) {
+    const qreal ratio = qApp->devicePixelRatio();
+    QPixmap out(QSize(width, height) * ratio);
+    out.setDevicePixelRatio(ratio);
+    out.fill(Qt::transparent);
+
+    QPainter painter(&out);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, width, height), radius, radius);
+    painter.setClipPath(clip);
+
+    constexpr unsigned long long OcarinaOfTime = 0x0400486024DEC000ULL;
+    const bool is_oot = (program_id == OcarinaOfTime) || title.contains(QStringLiteral("Ocarina"), Qt::CaseInsensitive);
+    const bool is_zelda = is_oot || title.contains(QStringLiteral("Zelda"), Qt::CaseInsensitive);
+    const bool is_dk = title.contains(QStringLiteral("Donkey Kong"), Qt::CaseInsensitive);
+    const bool is_mario = title.contains(QStringLiteral("Mario"), Qt::CaseInsensitive);
+
+    QLinearGradient grad(0, 0, width, height);
+    if (is_oot || is_zelda) {
+        grad.setColorAt(0.0, QColor(0x06, 0x5f, 0x46));
+        grad.setColorAt(0.5, QColor(0x04, 0x2f, 0x2e));
+        grad.setColorAt(1.0, QColor(0x0a, 0x0f, 0x1d));
+    } else if (is_dk) {
+        grad.setColorAt(0.0, QColor(0x85, 0x4d, 0x0e));
+        grad.setColorAt(0.5, QColor(0x45, 0x1a, 0x03));
+        grad.setColorAt(1.0, QColor(0x18, 0x18, 0x1b));
+    } else if (is_mario) {
+        grad.setColorAt(0.0, QColor(0x99, 0x1b, 0x1b));
+        grad.setColorAt(0.5, QColor(0x4c, 0x05, 0x19));
+        grad.setColorAt(1.0, QColor(0x11, 0x18, 0x27));
+    } else {
+        const uint h = qHash(title);
+        const int hue = (h % 360);
+        grad.setColorAt(0.0, QColor::fromHsv(hue, 140, 50));
+        grad.setColorAt(1.0, QColor::fromHsv((hue + 45) % 360, 160, 20));
+    }
+    painter.fillRect(QRect(0, 0, width, height), grad);
+
+    // Decorative subtle accent ring
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(255, 255, 255, 14));
+    painter.drawEllipse(QPointF(width * 0.5, height * 0.38), width * 0.32, width * 0.32);
+
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(255, 255, 255, 30), 1.5));
+    painter.drawRoundedRect(QRectF(1, 1, width - 2, height - 2), radius, radius);
+
+    // Game emblem
+    if (is_oot || is_zelda) {
+        painter.setBrush(QColor(0x22, 0xc5, 0x5e, 210));
+        painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 220), 1.5));
+        QPolygonF tri;
+        const qreal cx = width * 0.5;
+        const qreal cy = height * 0.36;
+        const qreal s = width * 0.16;
+        tri << QPointF(cx, cy - s) << QPointF(cx + s, cy + s * 0.7) << QPointF(cx - s, cy + s * 0.7);
+        painter.drawPolygon(tri);
+    } else {
+        painter.setPen(QPen(QColor(255, 255, 255, 190), 2.0));
+        painter.setBrush(QColor(255, 255, 255, 28));
+        const qreal gw = width * 0.32;
+        const qreal gh = height * 0.20;
+        const qreal gx = (width - gw) * 0.5;
+        const qreal gy = height * 0.27;
+        painter.drawRoundedRect(QRectF(gx, gy, gw, gh), 6, 6);
+    }
+
+    // Title badge
+    QFont font = qApp->font();
+    font.setBold(true);
+    font.setPixelSize(std::max(11, width / 12));
+    painter.setFont(font);
+    painter.setPen(QColor(0xec, 0xec, 0xf1));
+    QRect text_rect(8, static_cast<int>(height * 0.54), width - 16, static_cast<int>(height * 0.42));
+    painter.drawText(text_rect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title);
+
+    return out;
 }
 
 } // namespace LichiiUi

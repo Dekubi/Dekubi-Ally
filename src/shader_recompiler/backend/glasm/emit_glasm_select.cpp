@@ -1,5 +1,4 @@
-﻿
-// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
+
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "shader_recompiler/backend/glasm/emit_glasm_instructions.h"
@@ -64,4 +63,3 @@ void EmitSelectF64([[maybe_unused]] EmitContext& ctx, [[maybe_unused]] ScalarS32
 }
 
 } // namespace Shader::Backend::GLASM
-

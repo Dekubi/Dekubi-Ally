@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/audio_in_manager.h"
@@ -98,4 +97,3 @@ u64 In::GetPlayedSampleCount() const {
 }
 
 } // namespace AudioCore::AudioIn
-

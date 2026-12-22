@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2020 dekubi Emulator Project
+// SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <vector>
@@ -82,7 +82,7 @@ void ConfigureGraphicsExtensions::Setup(const ConfigurationShared::Builder& buil
     if (LichiiUi::Enabled()) {
         // Where Dekubi has its "Pin GPU threads" toggle: players kept asking for it.
         auto* pinning = new QLabel(tr("<b>GPU thread pinning is built in.</b><br>On automatically, nothing "
-                                      "to turn on. Dekubi had it first."),
+                                      "to turn on. Fritchii had it first."),
                                    this);
         pinning->setObjectName(QStringLiteral("LichiiSettingsNote"));
         pinning->setWordWrap(true);

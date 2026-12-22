@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2022 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_core/renderer/memory/pool_mapper.h"
@@ -49,4 +48,3 @@ u8* SinkInfoBase::GetParameter() {
 }
 
 } // namespace AudioCore::Renderer
-

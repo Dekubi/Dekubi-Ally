@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -72,4 +71,3 @@ enum class ReductionOp : u32 {
 };
 
 } // namespace VideoCommon
-

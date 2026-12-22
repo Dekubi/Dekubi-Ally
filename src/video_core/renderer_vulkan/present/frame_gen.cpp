@@ -226,9 +226,10 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
         last_multiplier = multiplier;
     }
 
-    const bool use_optical_flow = type != Settings::FrameGenType::Lsfg;
+    const bool use_optical_flow =
+        type != Settings::FrameGenType::Lsfg || !shaders || !shaders->IsValid();
 
-    if (!shaders->IsValid() && !use_optical_flow) {
+    if (!use_optical_flow && (!shaders || !shaders->IsValid())) {
         unavailable = true;
         return;
     }
@@ -299,8 +300,12 @@ size_t FrameGen::GeneratedFrameCount() const {
 }
 
 void FrameGen::GenerateInto(const Device& device, Frame* destination, size_t generation) {
+    if (!destination || !destination->storage_view || *destination->storage_view == VK_NULL_HANDLE) {
+        return;
+    }
+
     const bool use_optical_flow =
-        Settings::values.frame_gen_type.GetValue() != Settings::FrameGenType::Lsfg;
+        Settings::values.frame_gen_type.GetValue() != Settings::FrameGenType::Lsfg || !chain;
 
     if (use_optical_flow && fsr3_chain) {
         const f32 blend = static_cast<f32>(generation + 1) / static_cast<f32>(last_generations + 1);
@@ -322,6 +327,9 @@ void FrameGen::GenerateInto(const Device& device, Frame* destination, size_t gen
                                       extent);
         });
     }
+    if (generation + 1 >= last_generations) {
+        pacer.MarkSubmitEnd();
+    }
 }
 
 void FrameGen::Rebuild(const Device& device, VkExtent2D extent, VkFormat format, f32 flow_scale) {
@@ -334,8 +342,10 @@ void FrameGen::Rebuild(const Device& device, VkExtent2D extent, VkFormat format,
 
     if (built_type != Settings::FrameGenType::Lsfg) {
         fsr3_chain.emplace(device, memory_allocator, extent, format);
-    } else {
+    } else if (shaders && shaders->IsValid()) {
         chain.emplace(device, memory_allocator, *shaders, extent, format, built_flow_scale);
+    } else {
+        fsr3_chain.emplace(device, memory_allocator, extent, format);
     }
     built_extent = extent;
     built_format = format;

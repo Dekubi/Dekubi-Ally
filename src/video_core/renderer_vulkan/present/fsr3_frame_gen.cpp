@@ -356,7 +356,7 @@ void Fsr3FrameGen::Process(const Device& device, Scheduler& scheduler, VkImage c
 void Fsr3FrameGen::Generate(const Device& device, Scheduler& scheduler, u32 target_index,
                             VkImageView destination_storage_view, float blend_factor,
                             float flow_scale) {
-    if (!m_has_history || !m_flow_valid) {
+    if (!m_has_history || !m_flow_valid || destination_storage_view == VK_NULL_HANDLE) {
         return;
     }
 

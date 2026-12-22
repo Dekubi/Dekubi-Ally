@@ -1,7 +1,6 @@
-﻿// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// SPDX-FileCopyrightText: Copyright 2023 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
@@ -35,4 +34,3 @@ constexpr Result ResultBackupPathAlreadyExist(ErrorModule::NFC, 216);
 constexpr Result ResultMifareError288(ErrorModule::NFC, 288);
 
 } // namespace Service::NFC
-

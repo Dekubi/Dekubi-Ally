@@ -23,6 +23,9 @@ struct GameControlHooks {
     QAction* stop = nullptr;
     QAction* fullscreen = nullptr;      ///< checkable
     QList<QMenu*> menus;                ///< the classic menus, behind the last button
+    std::function<void()> toggle_fps;   ///< cycle 30 / 60 / Uncapped
+    std::function<void(int mode)> set_fps_mode; ///< set 30 / 60 / Uncapped directly
+    std::function<QString()> fps_text;  ///< current FPS label text
 };
 
 /// The in-game control strip: a small Graphite bar at the top centre of the game that shows when
@@ -49,10 +52,12 @@ private:
     QTimer* timer = nullptr;
     QToolButton* pause_button = nullptr;
     QToolButton* fullscreen_button = nullptr;
+    QToolButton* fps_button = nullptr;
     QMenu* classic = nullptr;
     QElapsedTimer since_hot;
     bool shown_running = true;
     bool shown_fullscreen = false;
+    QString shown_fps_text;
 };
 
 } // namespace LichiiUi

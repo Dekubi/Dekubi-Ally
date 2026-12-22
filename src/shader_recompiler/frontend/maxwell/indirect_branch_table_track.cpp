@@ -1,4 +1,3 @@
-﻿// SPDX-FileCopyrightText: Copyright 2021 dekubi Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <optional>
@@ -105,4 +104,3 @@ std::optional<IndirectBranchTableInfo> TrackIndirectBranchTable(Environment& env
 }
 
 } // namespace Shader::Maxwell
-
