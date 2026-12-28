@@ -58,6 +58,22 @@ public:
         return device.GetDriverName();
     }
 
+    [[nodiscard]] const Device& GetDevice() const noexcept {
+        return device;
+    }
+
+    [[nodiscard]] MemoryAllocator& GetMemoryAllocator() noexcept {
+        return memory_allocator;
+    }
+
+    [[nodiscard]] std::mutex& GetQueueSubmitMutex() noexcept {
+        return scheduler.submit_mutex;
+    }
+
+    /// Presents a Direct NVN swapchain image through PresentManager / Swapchain / FrameGen.
+    void PresentDirectNvnImage(VkImage src_image, VkImageView src_view, VkFormat format, u32 width,
+                               u32 height);
+
 #ifdef EGLANTINE_STREAMLINE
     [[nodiscard]] VideoCore::DlssStatus GetDlssStatus() const override;
 #endif

@@ -193,6 +193,14 @@ target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
 if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/window_trace.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
+
+    add_executable(direct_nvn_tests
+        video_core/direct_nvn_proof.cpp
+        video_core/direct_nvn_proof_shaders.h)
+    target_link_libraries(direct_nvn_tests PRIVATE
+        common core frontend_common video_core dynarmic::dynarmic
+        ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME direct_nvn_tests COMMAND direct_nvn_tests)
 endif()
 
 target_compile_definitions(tests PRIVATE

@@ -96,6 +96,9 @@ class Host1x;
 
 namespace VideoCore {
 class RendererBase;
+namespace DirectNvn {
+class DirectNvnSession;
+}
 } // namespace VideoCore
 
 namespace AudioCore {
@@ -182,6 +185,10 @@ public:
 
     /// Shutdown the main emulated process.
     void ShutdownMainProcess();
+
+    /// Returns the active opt-in Direct NVN HLE session (nullptr when Settings::values.direct_nvn
+    /// is false or Vulkan is not active).
+    [[nodiscard]] VideoCore::DirectNvn::DirectNvnSession* GetDirectNvnSession() noexcept;
 
     /// Check if the core is shutting down.
     [[nodiscard]] bool IsShuttingDown() const;

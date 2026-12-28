@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: Copyright 2026 Dekubi Ally Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "common/common_types.h"
+#include "video_core/direct_nvn/nvn_types.h"
+
+namespace VideoCore::DirectNvn {
+
+class DirectNvnRuntime;
+
+/// Abstract guest virtual memory view.
+/// Enforces strict separation between guest VAddr and host pointers: implementations
+/// perform safe page-walked reads/writes (never assuming contiguous host backing).
+class GuestMemoryView {
+public:
+    virtual ~GuestMemoryView() = default;
+
+    virtual bool ReadBytes(u64 vaddr, void* dst, std::size_t size) const = 0;
+    virtual bool WriteBytes(u64 vaddr, const void* src, std::size_t size) = 0;
+
+    template <typename T>
+    bool Read(u64 vaddr, T& out) const {
+        return ReadBytes(vaddr, &out, sizeof(T));
+    }
+
+    template <typename T>
+    bool Write(u64 vaddr, const T& value) {
+        return WriteBytes(vaddr, &value, sizeof(T));
+    }
+
+    std::string ReadCString(u64 vaddr, std::size_t max_len = 256) const;
+};
+
+/// Abstract ARM64 AAPCS64 register file view for guest-to-host ABI marshaling.
+class GuestRegisters {
+public:
+    virtual ~GuestRegisters() = default;
+
+    virtual u64 GetX(int index) const = 0;
+    virtual void SetX(int index, u64 value) = 0;
+    virtual u64 GetSP() const = 0;
+    virtual u64 GetPC() const = 0;
+    virtual void SetPC(u64 pc) = 0;
+    virtual f32 GetF32(int index) const = 0;
+    virtual void SetF32(int index, f32 value) = 0;
+    virtual f64 GetF64(int index) const = 0;
+    virtual void SetF64(int index, f64 value) = 0;
+};
+
+/// Synthetic guest-executable ARM64 trampoline table.
+/// Each NVN ProcId occupies an 8-byte slot: [BRK #0 (0xD4200000); RET (0xD65F03C0)]
+/// (or SVC mode for blocking kernel-context traps).
+class TrampolineTable {
+public:
+    static constexpr u64 kSlotStride = 8;
+    static constexpr u32 kBrkInstruction = 0xD4200000U; // BRK #0
+    static constexpr u32 kRetInstruction = 0xD65F03C0U; // RET
+    static constexpr u32 kMaxDiagTraps = 1024;
+
+    explicit TrampolineTable(u64 stub_base_vaddr);
+
+    u64 BaseAddress() const noexcept { return m_stub_base; }
+    u64 EndAddress() const noexcept {
+        return m_stub_base + static_cast<u64>(ProcId::Count) * kSlotStride;
+    }
+
+    u64 DiagTrapBase() const noexcept { return EndAddress(); }
+    u64 DiagTrapEnd() const noexcept {
+        return DiagTrapBase() + static_cast<u64>(kMaxDiagTraps) * kSlotStride;
+    }
+
+    bool Contains(u64 pc) const noexcept {
+        return pc >= m_stub_base && pc < EndAddress();
+    }
+
+    bool ContainsDiagTrap(u64 pc) const noexcept {
+        return m_diag_traps_enabled && pc >= DiagTrapBase() && pc < DiagTrapEnd();
+    }
+
+    bool ContainsAny(u64 pc) const noexcept {
+        return Contains(pc) || ContainsDiagTrap(pc);
+    }
+
+    void EnableDiagTraps(bool enable) noexcept { m_diag_traps_enabled = enable; }
+    bool DiagTrapsEnabled() const noexcept { return m_diag_traps_enabled; }
+
+    u64 RegisterDiagTrap(std::string_view name);
+    std::string_view DiagTrapName(u64 pc) const noexcept;
+
+    u64 StubAddressFor(ProcId id) const noexcept;
+    ProcId ProcIdFromPC(u64 pc) const noexcept;
+
+    /// Populates guest memory at [BaseAddress(), EndAddress()) with ARM64 stub instructions.
+    bool WriteStubsToGuestMemory(GuestMemoryView& memory) const;
+
+    /// Resolves a public NVN function name to its ProcId (returns ProcId::Unknown if unsupported).
+    static ProcId ResolveProcName(std::string_view name) noexcept;
+    static std::string_view ProcName(ProcId id) noexcept;
+
+private:
+    u64 m_stub_base;
+    bool m_diag_traps_enabled = false;
+    std::vector<std::string> m_diag_names;
+    std::unordered_map<std::string, u32> m_diag_indices;
+};
+
+/// Unpacks ARM64 AAPCS64 arguments, invokes DirectNvnRuntime, writes x0/v0 return value,
+/// and advances PC to x30 (LR).
+class GuestAbiDispatcher {
+public:
+    explicit GuestAbiDispatcher(TrampolineTable& table);
+
+    void EnableCallTrace(bool enable) noexcept { m_call_trace = enable; }
+    bool CallTraceEnabled() const noexcept { return m_call_trace; }
+
+    /// Handles a trap at `pc` inside the trampoline table.
+    /// Returns true if `pc` belonged to the Direct NVN trampoline table and was dispatched.
+    bool DispatchAtPC(u64 pc, GuestRegisters& regs, GuestMemoryView& memory,
+                      DirectNvnRuntime& runtime);
+
+    /// Directly dispatches a known ProcId (useful for unit tests and SVC paths).
+    bool DispatchProc(ProcId id, GuestRegisters& regs, GuestMemoryView& memory,
+                      DirectNvnRuntime& runtime);
+
+private:
+    TrampolineTable& m_table;
+    bool m_call_trace = false;
+};
+
+} // namespace VideoCore::DirectNvn

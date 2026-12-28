@@ -345,6 +345,16 @@ add_library(video_core STATIC
     renderer_vulkan/vk_turbo_mode.h
     renderer_vulkan/vk_update_descriptor.cpp
     renderer_vulkan/vk_update_descriptor.h
+    direct_nvn/nvn_types.h
+    direct_nvn/command_buffer.h
+    direct_nvn/guest_abi.h
+    direct_nvn/guest_abi.cpp
+    direct_nvn/shader_translator.h
+    direct_nvn/shader_translator.cpp
+    direct_nvn/direct_nvn_runtime.h
+    direct_nvn/direct_nvn_runtime.cpp
+    direct_nvn/core_integration.h
+    direct_nvn/core_integration.cpp
     renderer_vulkan/descriptor_payload_growth.h
     vulkan_common/vulkan_cmd_stats.h
     vulkan_common/vulkan_debug_callback.cpp

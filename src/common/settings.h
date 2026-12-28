@@ -362,6 +362,8 @@ struct Values {
     // name, and empty means no choice yet (Vulkan::PickPhysicalDevice).
     SwitchableSetting<std::string> vulkan_device_name{linkage, std::string(), "vulkan_device_name",
                                                       Category::Renderer};
+    // Direct NVN HLE runtime (opt-in experimental bypass of LLE Maxwell3D/DmaPusher; off by default).
+    SwitchableSetting<bool> direct_nvn{linkage, false, "direct_nvn", Category::Renderer};
 
     // Graphics Settings
     ResolutionScalingInfo resolution_info{};
