@@ -38,7 +38,7 @@ public:
 
     struct Inputs {
         Image color;          ///< Tonemapped (LDR) colour at the render size.
-        Image depth;          ///< Standard (not reversed) device depth at the render size.
+        Image depth;          ///< Render-size device depth, reversed R32F only for INT8.
         Image motion_vectors; ///< Motion to the previous frame, in render pixels.
         std::optional<Image> reactive;
         VkExtent2D render_size;
@@ -68,8 +68,12 @@ public:
     ~Fsr4Upscaler();
 
     /// Records one evaluation into the output image (RGBA16F at the upscale size, GENERAL
-    /// layout). False when FSR 4 can't run (the caller then uses FSR 3.1 from now on).
+    /// layout). False when the caller should use native PSSR or FSR 3.1.
     bool Upscale(const Inputs& inputs);
+
+    [[nodiscard]] bool UsesInt8() const noexcept {
+        return provider_name.find("INT8") != std::string::npos;
+    }
 
     /// True while FSR 4 is out: for good (a failed dispatch, a black picture), or until the next
     /// try at a context that couldn't be created (out of video memory, typically).

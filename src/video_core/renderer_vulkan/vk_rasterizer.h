@@ -608,6 +608,7 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    u64 draw_counter_tick{};
     std::optional<u64> oot_camera_sample_frame;
     mutable std::optional<VideoCommon::OcarinaUpscaleBackend> oot_backend;
     /// AMD FSR 4 takes OoT's scene without camera jitter (Fsr4Upscaler::RunsUnjittered).

@@ -4,7 +4,7 @@
 #pragma once
 
 #include <array>
-#include <array>
+#include <memory>
 #include <vector>
 
 #include "common/common_types.h"
@@ -42,7 +42,7 @@ public:
                   VkImageView destination_storage_view, float blend_factor, float flow_scale);
 
     [[nodiscard]] bool IsReady() const {
-        return m_initialized && m_has_history;
+        return m_initialized && m_has_history && m_flow_valid;
     }
 
 private:
@@ -50,9 +50,11 @@ private:
     void CreateShaders(const Device& device);
     void CreatePipelines(const Device& device);
 
+    struct Pyramid;
+    std::unique_ptr<Pyramid> m_pyramid;
     MemoryAllocator& m_allocator;
     VkExtent2D m_extent;
-    VkExtent2D m_flow_extent;   // half-res for optical flow
+    VkExtent2D m_flow_extent;   // Half resolution or one vector per 16x16 block.
     VkFormat m_format;
 
     vk::Sampler m_linear_sampler;

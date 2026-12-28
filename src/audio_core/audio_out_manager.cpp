@@ -41,17 +41,20 @@ void Manager::ReleaseSessionId(const size_t session_id) {
 
 Manager::~Manager() {
     if (linked_to_manager) {
-        system.AudioCore().GetAudioManager().ClearManager(Event::Type::AudioOutManager);
+        system.AudioCore().GetAudioManager().ClearManager(Event::Type::AudioOutManager, this);
     }
 }
 
 Result Manager::LinkToManager() {
-    std::scoped_lock l{mutex};
-    if (!linked_to_manager) {
-        system.AudioCore().GetAudioManager().SetOutManager(std::bind(&Manager::BufferReleaseAndRegister, this));
+    {
+        std::scoped_lock l{mutex};
+        if (linked_to_manager) {
+            return ResultSuccess;
+        }
         linked_to_manager = true;
     }
-
+    system.AudioCore().GetAudioManager().SetOutManager(
+        this, std::bind(&Manager::BufferReleaseAndRegister, this));
     return ResultSuccess;
 }
 

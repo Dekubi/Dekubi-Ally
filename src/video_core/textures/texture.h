@@ -297,6 +297,29 @@ struct TICEntry {
 };
 static_assert(sizeof(TICEntry) == 0x20, "TICEntry has wrong size");
 
+[[nodiscard]] inline TICEntry MakeNullTexture2D() noexcept {
+    TICEntry entry{};
+    entry.raw.fill(0);
+    entry.format.Assign(TextureFormat::A8B8G8R8);
+    entry.r_type.Assign(ComponentType::UNORM);
+    entry.g_type.Assign(ComponentType::UNORM);
+    entry.b_type.Assign(ComponentType::UNORM);
+    entry.a_type.Assign(ComponentType::UNORM);
+    entry.texture_type.Assign(TextureType::Texture2D);
+    entry.normalized_coords.Assign(1);
+    return entry;
+}
+
+[[nodiscard]] inline TICEntry NormalizeEmptyTextureDescriptor(TICEntry entry) noexcept {
+    // The cache binds a null view for address zero. Pokémon Legends Z-A can query an
+    // empty slot before binding its 2D tonemap input. Ocarina of Time leaves the
+    // component fields populated in an otherwise unassigned slot.
+    if (entry.format.Value() == TextureFormat{} && entry.Address() == 0) {
+        return MakeNullTexture2D();
+    }
+    return entry;
+}
+
 enum class WrapMode : u32 {
     Wrap = 0,
     Mirror = 1,

@@ -20,6 +20,7 @@ add_library(core STATIC
     game_settings.h
     core_timing.cpp
     core_timing.h
+    host_wait_margin.h
     cpu_manager.cpp
     cpu_manager.h
     launch_params.cpp
@@ -845,6 +846,8 @@ add_library(core STATIC
     hle/service/ns/ns.cpp
     hle/service/ns/ns.h
     hle/service/ns/ns_results.h
+    hle/service/ns/font_merge.cpp
+    hle/service/ns/font_merge.h
     hle/service/ns/ns_types.h
     hle/service/ns/platform_service_manager.cpp
     hle/service/ns/platform_service_manager.h
@@ -1059,6 +1062,7 @@ add_library(core STATIC
     hle/service/service.cpp
     hle/service/service.h
     hle/service/nx2_streamplay.h
+    hle/service/nx2_fence_action.h
     hle/service/nx2_stub_interface.h
     hle/service/nx2_gsv.h
     hle/service/nx2_video_input_queue.h

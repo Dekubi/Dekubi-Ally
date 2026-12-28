@@ -47,6 +47,7 @@
 #include "video_core/buffer_cache/gpu_written_mirror.h"
 #include "video_core/buffer_cache/read_run_stats.h"
 #include "video_core/buffer_cache/read_trap_tracker.h"
+#include "video_core/buffer_cache/readback_history.h"
 #include "video_core/buffer_cache/store_footprint_live.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -1666,6 +1667,17 @@ private:
                 queued += upper - lower;
             }
         });
+        // The first page of an output is often the only one read. Request a normal fence
+        // download, behind the writer, without extending Preflushable to the whole buffer.
+        // The trap below is still mandatory. A CPU read arriving first flushes as usual.
+        if (readback_history && queued == 0 && size != 0 &&
+            readback_history->Take(device_addr >> Core::DEVICE_PAGEBITS, frame_tick)) {
+            const u64 page_left = Core::DEVICE_PAGESIZE - (device_addr % Core::DEVICE_PAGESIZE);
+            queued = (std::min)(size, page_left);
+            uncommitted_flushes_noted.store(true, std::memory_order_relaxed);
+            uncommitted_gpu_modified_ranges.Add(device_addr, queued);
+            ++predicted_fence_pages;
+        }
         ArmReadTraps(device_addr, size);
         if (Nx2DownloadTrace::g_enabled && queued != 0) [[unlikely]] {
             Nx2DownloadTrace::Queued(device_addr, size, queued);
@@ -1694,6 +1706,8 @@ private:
     /// preflush_read_pages by TickFrame), and bytes the aged reset kept marked because they were
     /// read within the last EXP81 frames.
     std::unordered_map<u64, u64> preflush_read_frames;
+    std::unique_ptr<ReadbackHistory> readback_history;
+    u64 predicted_fence_pages{};
     /// EXP81 (fable52_answer_fences2 2): pages guest reads asked about since the last fold, set
     /// by GetFlushArea and MirrorCleanForRead's clean answer (no lock there, hence mutable).
     mutable ReadPageBitmap preflush_read_pages;

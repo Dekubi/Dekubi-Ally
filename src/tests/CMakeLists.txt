@@ -49,6 +49,7 @@ add_executable(tests
     core/nup_validation.cpp
     core/nx_archive.cpp
     frontend_common/nx_archive.cpp
+    ../frontend_common/nx_archive.cpp
     input_common/calibration_lifetime.cpp
     input_common/tas_input.cpp
     video_core/ampere_logged_numeric.cpp
@@ -62,6 +63,8 @@ add_executable(tests
     video_core/maxwell_numeric.cpp
     video_core/maxwell_permute_lod.cpp
     video_core/submission_policy.cpp
+    video_core/fence_download_coverage.cpp
+    video_core/msaa_alias.cpp
     video_core/framebuffer_clear_layers.cpp
     video_core/framebuffer_limits.cpp
     video_core/unbacked_fallback.cpp
@@ -88,6 +91,8 @@ add_executable(tests
     video_core/command_snapshot_suspensions.cpp
     video_core/pending_maps.cpp
     video_core/maxwell_fast_method.cpp
+    video_core/mkw_wave_workaround.cpp
+    video_core/null_texture_descriptor.cpp
     video_core/split_write_tracker.cpp
     hid_core/sensor_info.cpp
     common/paged_scalar.cpp
@@ -146,6 +151,8 @@ add_executable(tests
     common/zstd_compression.cpp
     core/core_timing.cpp
     core/thread_startup_policy.cpp
+    core/nso_zbic.cpp
+    core/submission_package.cpp
     core/nup_writer.cpp
     core/nup_metadata.cpp
     core/nx2_image_layout.cpp
@@ -186,6 +193,10 @@ add_executable(tests
 )
 
 create_target_directory_groups(tests)
+if (WIN32 AND MSVC)
+    # GPU test fixtures contain large fixed-size arrays. The Windows default stack overflows.
+    target_link_options(tests PRIVATE /STACK:33554432)
+endif()
 
 target_link_libraries(tests PRIVATE common core audio_core input_common video_core)
 target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain Threads::Threads)

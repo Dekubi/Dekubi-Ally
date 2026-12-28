@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "common/polyfill_thread.h"
 #include "video_core/renderer_vulkan/vk_host_pacer.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
+#include "video_core/renderer_vulkan/present/temporal_effects.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Core::Frontend {
@@ -29,6 +31,7 @@ namespace Vulkan {
 class Device;
 class Scheduler;
 class Swapchain;
+namespace Temporal { class IntelPresenter; }
 
 struct Frame {
     u32 width;
@@ -43,6 +46,9 @@ struct Frame {
     vk::Fence present_done;
     bool storage_capable{};
     u64 render_tick{};                               ///< Scheduler tick that renders the frame
+    u64 anti_lag_id{};                               ///< Zero for interpolated or unmarked frames
+    bool generated{};
+    std::optional<Temporal::Snapshot> native_input;
     std::chrono::steady_clock::time_point queued_at; ///< When it reached the present queue
 };
 
@@ -58,7 +64,10 @@ public:
     ~PresentManager();
 
     /// Returns the last used presentation frame
-    Frame* GetRenderFrame();
+    Frame* GetRenderFrame(bool generated = false);
+
+    /// Mark the boundary before the next guest frame, outside all queue locks.
+    void BeginNextFrame();
 
     /// Pushes a frame for presentation
     void Present(Frame* frame);
@@ -79,6 +88,7 @@ public:
     [[nodiscard]] VkFormat SwapchainImageFormat() const { return swapchain_image_format; }
 
 private:
+    void UpdateAntiLag(VkAntiLagStageAMD stage, u64 id) const;
     void PresentThread(std::stop_token token);
 
     /// Host frame pacer (vk_host_pacer.h): collects when earlier frames were shown and holds
@@ -101,7 +111,8 @@ private:
 
     void CopyToSwapchainImpl(Frame* frame);
 
-    void RecreateSwapchain(Frame* frame);
+    void RecreateSwapchain(Frame* frame, bool suspend = false);
+    bool PresentExternal(Frame* frame);
 
     void DiscardFrame(Frame* frame);
 
@@ -115,6 +126,9 @@ private:
     Scheduler& scheduler;
     Swapchain& swapchain;
     vk::SurfaceKHR& surface;
+    PFN_vkAntiLagUpdateAMD anti_lag_update{};
+    u64 anti_lag_input_id{}; ///< Render thread only. The present thread uses the queued copy.
+    std::unique_ptr<Temporal::IntelPresenter> intel;
     vk::CommandPool cmdpool;
     std::vector<Frame> frames;
     boost::container::deque<Frame*> present_queue;

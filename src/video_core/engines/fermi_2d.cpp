@@ -41,7 +41,9 @@ void Fermi2D::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
 }
 
 void Fermi2D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
-    ASSERT_MSG(method < Regs::NUM_REGS, "Invalid Fermi2D register, increase the size of the Regs structure");
+    if (method >= Regs::NUM_REGS) {
+        return;
+    }
     regs.reg_array[method] = method_argument;
 
     if (method == FERMI2D_REG_INDEX(pixels_from_memory.src_y0) + 1) {
@@ -109,7 +111,9 @@ bool Fermi2D::FrontBlitRange(GPUVAddr& begin, u64& size) const {
 
 void Fermi2D::ConsumeSinkImpl(Core::System& system) {
     for (auto [method, value] : method_sink) {
-        regs.reg_array[method] = value;
+        if (method < Regs::NUM_REGS) {
+            regs.reg_array[method] = value;
+        }
     }
     method_sink.clear();
 }
@@ -169,8 +173,17 @@ void Fermi2D::Blit() {
         return;
     }
     const auto bytes_per_pixel = BytesPerBlock(*src_pixel_format);
+    const auto& dst = regs.dst;
+    const auto dst_pixel_format = VideoCore::Surface::TryPixelFormatFromRenderTargetFormat(dst.format);
+    if (src.height == 0 || dst.height == 0 || !dst_pixel_format ||
+        (src.linear == MemoryLayout::Pitch ? src.pitch < bytes_per_pixel : src.width == 0) ||
+        (dst.linear == MemoryLayout::Pitch ? dst.pitch < BytesPerBlock(*dst_pixel_format)
+                                           : dst.width == 0)) {
+        LOG_DEBUG(HW_GPU, "Skipping blit with an empty or invalid source or destination surface");
+        return;
+    }
     const bool delegate_to_gpu = src.width > 512 && src.height > 512 && bytes_per_pixel <= 8 &&
-                                 src.format != regs.dst.format;
+                                 src.format != dst.format;
 
     auto srcX = args.src_x0;
     auto srcY = args.src_y0;

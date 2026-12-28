@@ -11,6 +11,7 @@ layout(push_constant) uniform PushConstants {
     vec2 render_size;
     float search_radius;
     float block_size;
+    uint synthesis;
 };
 
 // ΓöÇΓöÇ Shared memory tile cache ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -38,6 +39,26 @@ void loadTile(ivec2 tile_origin) {
 float getCachedLuma(ivec2 local_coord) {
     ivec2 padded = local_coord + ivec2(BORDER);
     return s_curr_luma[padded.y * PADDED + padded.x];
+}
+
+// MKW-THWOMP fg_flow.comp uses block SAD and a parabolic subpixel refinement.
+// Refine our existing diamond search over a sparse patch in the shared luma tile.
+float patchCost(ivec2 pixel, ivec2 tile, vec2 motion) {
+    const ivec2 offsets[5] = ivec2[](ivec2(0), ivec2(-1, 0), ivec2(1, 0),
+                                     ivec2(0, -1), ivec2(0, 1));
+    float sad = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        vec2 uv = (vec2(pixel + offsets[i]) + 0.5 + motion) * inv_render_size;
+        float prev = rgb2luma(textureLod(PreviousFrame, clamp(uv, 0.0, 1.0), 0.0).rgb);
+        sad += abs(getCachedLuma(tile + offsets[i]) - prev);
+    }
+    return 0.2 * sad + 0.004 * (abs(motion.x) + abs(motion.y));
+}
+
+float fractionalOffset(float left, float mid, float right) {
+    float curvature = left - 2.0 * mid + right;
+    if (mid > min(left, right) || curvature <= 1e-6) return 0.0;
+    return clamp(0.5 * (left - right) / curvature, -0.5, 0.5);
 }
 
 void main() {
@@ -103,6 +124,26 @@ void main() {
 
     // ΓöÇΓöÇ Dampen very small motions to prevent micro-jitter ΓöÇΓöÇ
     // Motions below ~0.5 pixels are likely noise, not real movement
+    if (synthesis == 2u) {
+        float cost = patchCost(pixel_coord, local, best_motion);
+        if (any(notEqual(best_motion, vec2(0.0)))) {
+            float still = patchCost(pixel_coord, local, vec2(0.0));
+            if (still < cost) {
+                cost = still;
+                best_motion = vec2(0.0);
+            }
+        }
+        vec2 dx = vec2(1.0, 0.0);
+        vec2 dy = vec2(0.0, 1.0);
+        best_motion += vec2(
+            fractionalOffset(patchCost(pixel_coord, local, best_motion - dx), cost,
+                             patchCost(pixel_coord, local, best_motion + dx)),
+            fractionalOffset(patchCost(pixel_coord, local, best_motion - dy), cost,
+                             patchCost(pixel_coord, local, best_motion + dy)));
+        imageStore(OutMotionVectors, pixel_coord, vec4(best_motion, 0.0, 0.0));
+        return;
+    }
+
     float motion_len = length(best_motion);
     if (motion_len < 0.5) {
         best_motion *= motion_len * 2.0; // smooth fade to zero

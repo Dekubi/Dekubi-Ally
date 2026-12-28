@@ -14,6 +14,7 @@
 
 #include "common/frame_budget.h"
 #include "common/settings.h"
+#include "video_core/frame_gen/runtime_status.h"
 #include "core/perf_stats.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/main_window.h"
@@ -216,29 +217,17 @@ void PerfOverlay::paintEvent(QPaintEvent*) {
     painter.setPen(Muted);
 #ifdef HAS_LSFG
     if (Settings::FrameGenActive()) {
-        const u32 mult = Settings::FrameGenMultiplier();
-        QString type_name;
-        switch (Settings::values.frame_gen_type.GetValue()) {
-        case Settings::FrameGenType::Fsr3:
-            type_name = QStringLiteral("FSR 3.1");
-            break;
-        case Settings::FrameGenType::Lsfg:
-            type_name = QStringLiteral("LSFG");
-            break;
-        case Settings::FrameGenType::DlssG:
-            type_name = QStringLiteral("DLSS-G");
-            break;
-        case Settings::FrameGenType::XessFg:
-            type_name = QStringLiteral("XeSS-FG");
-            break;
-        case Settings::FrameGenType::AnrFg:
-            type_name = QStringLiteral("ANR-FG");
-            break;
-        default:
-            type_name = QStringLiteral("FG");
-            break;
-        }
-        painter.drawText(Pad + fps_width + 8, baseline, tr("fps (%1 %2x)").arg(type_name).arg(mult));
+        const auto rates = VideoCore::FrameGen::queued_rates.load(std::memory_order_relaxed);
+        using Backend = VideoCore::FrameGen::Backend;
+        const auto backend = VideoCore::FrameGen::active_backend.load(std::memory_order_relaxed);
+        const QString type_name = backend == Backend::FidelityFX    ? QStringLiteral("AMD FSR FG")
+                                  : backend == Backend::XeFG        ? QStringLiteral("XeSS-FG")
+                                  : backend == Backend::DlssG       ? QStringLiteral("DLSS-G")
+                                  : backend == Backend::Lsfg        ? QStringLiteral("LSFG")
+                                  : backend == Backend::OpticalFlow ? tr("Optical flow")
+                                                                    : tr("FG inactive");
+        painter.drawText(Pad + fps_width + 8, baseline,
+                         tr("fps (%1 +%2)").arg(type_name).arg(std::lround(rates.generated)));
     } else
 #endif
     {

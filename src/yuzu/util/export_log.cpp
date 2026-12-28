@@ -411,7 +411,9 @@ void SyncGameLogBackground(const std::vector<VkDeviceInfo::Record>& vk_device_re
     // Only with the player's consent, and only to the log relay (which holds the Discord webhook
     // as a secret, docs/log_relay/): no webhook or token is ever built into Dekubi. A yes from
     // before 3.0.1 was given for Ocarina of Time only.
-    if (!UISettings::values.share_logs.GetValue() ||
+    // Isolated runs can veto uploads without changing the saved consent settings.
+    if (qEnvironmentVariableIntValue("DEKUBI_DISABLE_LOG_SHARING") == 1 ||
+        !UISettings::values.share_logs.GetValue() ||
         (program_id != OcarinaOfTimeId && !UISettings::values.share_logs_all_asked.GetValue())) {
         return;
     }

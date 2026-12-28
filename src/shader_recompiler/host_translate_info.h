@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <initializer_list>
+
 #include "common/common_types.h"
 
 namespace Shader {
@@ -30,6 +32,7 @@ struct HostTranslateInfo {
     u32 max_descriptor_set_sampled_images{};
     u32 max_descriptor_set_storage_images{};
     u32 max_descriptor_set_input_attachements{};
+    u32 max_compute_shared_memory_size{}; ///< Zero when unknown
     bool support_float64{};      ///< True when the device supports 64-bit floats
     bool support_float16{};      ///< True when the device supports 16-bit floats
     bool support_int64{};        ///< True when the device supports 64-bit integers
@@ -51,6 +54,24 @@ struct HostTranslateInfo {
     /// VK_NV_geometry_shader_passthrough keeps only Position and the generics of its passthrough
     /// mask. Set on AMD drivers only.
     bool trim_lowered_geometry_passthrough{};
+    /// True when typeless image reads must declare a format (no formatless storage image reads)
+    bool needs_typeless_read_formats{};
+    bool support_storage_image_extended_formats{};
+
+    // Stable bit positions for host properties that change shader environment reads.
+    [[nodiscard]] u32 EnvironmentReadProperties() const noexcept {
+        u32 properties{};
+        u32 bit{1};
+        for (const bool property :
+             {support_float64, support_float16, support_int64, support_conditional_barrier,
+              needs_demote_reorder, support_geometry_shader_passthrough, support_viewport_mask,
+              single_lane_geometry_subgroups, support_snorm_render_buffer,
+              support_handle_table_arrays}) {
+            properties |= property ? bit : 0U;
+            bit <<= 1;
+        }
+        return properties;
+    }
 
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {

@@ -27,6 +27,7 @@
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
+#include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/loader/nup.h"
 
@@ -440,6 +441,80 @@ TEST_CASE("NUP edited display title overrides the selected language without chan
     const auto after_metadata =
         after.substr(Le(after, package + 0x20, 8), Le(after, package + 0x28, 4));
     REQUIRE(after_metadata.find(localized) != std::string::npos);
+}
+
+TEST_CASE("NUP retains embedded control data and mounts only matching DLC", "[nup][metadata]") {
+    TempDir temp;
+    const auto root = temp.path / "Game";
+    constexpr u64 program_id = 0x0400ABCD00010000ULL;
+    constexpr u64 dlc_base = 0x0400ABCD00021010ULL;
+    fs::create_directories(root / "Base/exefs");
+    fs::create_directories(root / "Base/romfs");
+    Write(root / "Base/romfs/dummy", "synthetic base data");
+    Write(root / "Base/exefs/main", "synthetic main");
+    std::string npdm(0x100, '\0');
+    npdm.replace(0x80, 4, "ACI0");
+    SetLe(npdm, 0x90, program_id, 8);
+    Write(root / "Base/exefs/main.npdm", npdm);
+    for (const auto& id : {"0400ABCD00021011", "0400ABCD00021001", "0400ABCD00021810"}) {
+        const auto dir = root / "dlc" / id / "0/romfs";
+        fs::create_directories(dir);
+        Write(dir / "addon.bin", id);
+    }
+    const auto archive = temp.path / "Game.nup";
+    std::string error;
+    const auto packed = FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error);
+    INFO(error);
+    REQUIRE(packed == PackResult::Success);
+    auto bytes = Read(archive);
+    const auto package = static_cast<std::size_t>(Le(bytes, 8, 8)) + 0x30;
+    std::string raw(sizeof(FileSys::RawNACP), '\0');
+    SetLe(raw, offsetof(FileSys::RawNACP, dlc_base_title_id), dlc_base, 8);
+    raw.replace(offsetof(FileSys::RawNACP, version_string), 5, "1.2.3");
+    auto metadata = Tlv(2, raw);
+    std::string expected_version = "1.2.3";
+    SECTION("an explicit display version wins without rewriting control data") {
+        expected_version = "edited";
+        metadata += Tlv(4, expected_version);
+    }
+    SECTION("the raw display version is the fallback") {
+        metadata += Tlv(2, "truncated");
+    }
+    SECTION("oversized compressed titles do not affect the remaining control fields") {
+        SetLe(raw, offsetof(FileSys::RawNACP, titles_data_format),
+              static_cast<u8>(FileSys::TitleDataFormat::Compressed), 1);
+        SetLe(raw, offsetof(FileSys::RawNACP, language_entries), 0xFFFF, 2);
+        metadata = Tlv(2, raw);
+    }
+    SetLe(bytes, package + 0x20, bytes.size(), 8);
+    SetLe(bytes, package + 0x28, metadata.size(), 4);
+    bytes += metadata;
+    SetLe(bytes, 0x40, bytes.size(), 8);
+    RefreshTocHash(bytes);
+    Write(archive, bytes);
+
+    FileSys::RealVfsFilesystem real;
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    FileSys::NACP control;
+    REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+    REQUIRE(control.GetDLCBaseTitleId() == dlc_base);
+    REQUIRE(loader.GetAddonBaseId() == dlc_base);
+    REQUIRE(control.GetVersionString() == "1.2.3");
+    std::string version;
+    REQUIRE(loader.ReadDisplayVersion(version) == Loader::ResultStatus::Success);
+    REQUIRE(version == expected_version);
+
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetAddonRomFS(program_id + 0x1000).empty());
+    const auto addons = nup.GetAddonRomFS(control.GetDLCBaseTitleId());
+    REQUIRE(addons.size() == 1);
+    REQUIRE(addons.contains(dlc_base + 1));
+    const auto dir = FileSys::ExtractRomFS(addons.at(dlc_base + 1));
+    REQUIRE(dir);
+    const auto file = dir->GetFile("addon.bin");
+    REQUIRE(file);
+    const auto contents = file->ReadAllBytes();
+    REQUIRE(std::string(contents.begin(), contents.end()) == "0400ABCD00021011");
 }
 
 TEST_CASE("NUP metadata rejects hostile ranges and counts without modifying the archive",

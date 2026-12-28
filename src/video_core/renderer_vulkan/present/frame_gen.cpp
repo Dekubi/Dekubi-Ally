@@ -9,6 +9,8 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/settings.h"
+#include "common/logging.h"
+#include "video_core/frame_gen/runtime_status.h"
 #include "video_core/renderer_vulkan/present/frame_gen.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -192,7 +194,10 @@ void CopyPresentedFrame(vk::CommandBuffer cmdbuf, VkImage source, LsfgImage& des
 FrameGen::FrameGen(MemoryAllocator& memory_allocator_, Scheduler& scheduler_)
     : memory_allocator{memory_allocator_}, scheduler{scheduler_} {}
 
-FrameGen::~FrameGen() = default;
+FrameGen::~FrameGen() {
+    VideoCore::FrameGen::active_backend.store(VideoCore::FrameGen::Backend::Inactive,
+                                             std::memory_order_relaxed);
+}
 
 void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
                        VkExtent2D guest_extent) {
@@ -208,6 +213,8 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
 
     if (unavailable || !active) {
         if (chain || fsr3_chain || last_active) {
+            VideoCore::FrameGen::active_backend.store(VideoCore::FrameGen::Backend::Inactive,
+                                                      std::memory_order_relaxed);
             scheduler.Finish();
             chain.reset();
             fsr3_chain.reset();
@@ -295,7 +302,21 @@ size_t FrameGen::WantedGenerations(size_t capacity) {
     return plan.generations;
 }
 
+void FrameGen::SuspendInterpolation() {
+    if (fsr3_chain || chain) {
+        scheduler.Finish();
+        fsr3_chain.reset();
+        chain.reset();
+        warm_streak = 0;
+        frame_count = 0;
+    }
+    generated = false;
+}
+
 size_t FrameGen::GeneratedFrameCount() const {
+    if (fsr3_chain && !fsr3_chain->IsReady()) {
+        return 0;
+    }
     return generated ? last_generations : 0;
 }
 
@@ -304,10 +325,9 @@ void FrameGen::GenerateInto(const Device& device, Frame* destination, size_t gen
         return;
     }
 
-    const bool use_optical_flow =
-        Settings::values.frame_gen_type.GetValue() != Settings::FrameGenType::Lsfg || !chain;
-
-    if (use_optical_flow && fsr3_chain) {
+    // Process() already chose a pipeline for this frame. A UI change between Process
+    // and GenerateInto must not discard the pending dispatch.
+    if (fsr3_chain) {
         const f32 blend = static_cast<f32>(generation + 1) / static_cast<f32>(last_generations + 1);
         const f32 flow_scale = ConfiguredFlowScale(peak_guest_extent, built_extent);
 
@@ -348,6 +368,11 @@ void FrameGen::Rebuild(const Device& device, VkExtent2D extent, VkFormat format,
         fsr3_chain.emplace(device, memory_allocator, extent, format);
     }
     built_extent = extent;
+    using Backend = VideoCore::FrameGen::Backend;
+    VideoCore::FrameGen::active_backend.store(chain ? Backend::Lsfg : Backend::OpticalFlow,
+                                             std::memory_order_relaxed);
+    LOG_INFO(Render_Vulkan, "Frame generation pipeline: {} at {}x{}",
+             chain ? "LSFG" : "optical flow", extent.width, extent.height);
     built_format = format;
     frame_count = 0;
     warm_streak = 0;

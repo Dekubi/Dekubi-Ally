@@ -38,8 +38,16 @@ ImageInfo Info() {
 /// The images of a memory pool and the guest memory under them, as the texture cache keeps them:
 /// every image holds `value` over its whole range, and a guest read (TextureCache::DownloadMemory)
 /// writes the GPU-written images back in modification_tick order.
+// The classification model tracks full clears separately from ordinary modifications.
+// Keep the extra history in the simulated pool, outside the live texture cache.
+struct TrackedImage : ImageBase {
+    using ImageBase::ImageBase;
+    u64 full_write_tick{};
+    u64 last_use_frame{};
+};
+
 struct Pool {
-    Common::SlotVector<ImageBase> images;
+    Common::SlotVector<TrackedImage> images;
     std::vector<u8> values;
     u64 tick = 0;
     u64 frame = 0;
@@ -47,7 +55,7 @@ struct Pool {
     /// An image created (bad overlap with every image it intersects) and cleared whole.
     ImageId Cleared(VAddr begin, VAddr end, u8 value) {
         const ImageId id = Create(begin, end, value);
-        ImageBase& image = images[id];
+        auto& image = images[id];
         image.flags |= ImageFlagBits::GpuModified;
         image.flags &= ~ImageFlagBits::CpuModified;
         image.modification_tick = ++tick;
@@ -64,7 +72,7 @@ struct Pool {
 
     ImageId Create(VAddr begin, VAddr end, u8 value) {
         const ImageId id = images.insert(Info(), begin, begin);
-        ImageBase& image = images[id];
+        auto& image = images[id];
         image.cpu_addr_end = end;
         image.flags = ImageFlagBits::Registered;
         image.last_use_frame = frame;
@@ -115,7 +123,7 @@ struct Pool {
         std::vector<u8> memory(PoolSize, GuestByte);
         std::vector<ImageId> downloads;
         for (const ImageId id : AllIds()) {
-            const ImageBase& image = images[id];
+            const auto& image = images[id];
             if (image.Overlaps(begin, end - begin) && image.IsSafeGpuCopy()) {
                 downloads.push_back(id);
             }
@@ -124,7 +132,7 @@ struct Pool {
             return images[lhs].modification_tick < images[rhs].modification_tick;
         });
         for (const ImageId id : downloads) {
-            const ImageBase& image = images[id];
+            const auto& image = images[id];
             std::fill(memory.begin() + (image.cpu_addr - Base),
                       memory.begin() + (image.cpu_addr_end - Base), values[id.Value()]);
         }

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -117,6 +118,7 @@ public:
         u32 meta_size{};
 
         std::vector<u8> npdm;
+        std::vector<u8> nacp;
         std::string title_name;
         std::string publisher;
         std::string source_dump;
@@ -124,6 +126,7 @@ public:
         std::vector<u8> icon;
         std::vector<std::pair<std::string, std::vector<u8>>> localized_icons;
         std::string display_version;
+        [[nodiscard]] std::string DisplayVersion() const;
     };
 
     /// Quick magic check without a full parse.
@@ -160,6 +163,7 @@ public:
 
     VirtualDir GetExeFSDir(std::size_t package_index);
     VirtualDir GetRomFSDir(std::size_t package_index);
+    [[nodiscard]] std::map<u64, VirtualFile> GetAddonRomFS(u64 addon_base_id);
     VirtualDir GetPackageDir(std::size_t package_index);
 
     /// Stream-hashes every member file against its stored SHA-256.
@@ -168,6 +172,14 @@ public:
 
     std::size_t GetFileCount() const {
         return files.size();
+    }
+
+    using TreeVisitor = std::function<bool(std::span<const std::string> path,
+                                           std::optional<std::size_t> file_index)>;
+    bool WalkPackageTree(std::size_t package_index, const TreeVisitor& visit) const;
+
+    const std::array<u8, 0x20>& GetFileSha256(std::size_t file_index) const {
+        return files[file_index].sha256;
     }
 
 private:
@@ -198,6 +210,7 @@ private:
     std::optional<std::size_t> FindStandIn(std::size_t damaged,
                                            std::span<const std::size_t> siblings) const;
     VirtualDir BuildPackageDir(u32 dir_index, bool serve_stand_ins);
+    bool WalkDir(u32 dir_index, std::vector<std::string>& path, const TreeVisitor& visit) const;
     std::vector<u8> ReadExtentRaw(const FileNode& node) const;
 
     VirtualFile file;

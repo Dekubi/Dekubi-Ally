@@ -81,6 +81,7 @@
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/title_prewarm.h"
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/renderer_vulkan/vk_pipeline_translate_queue.h"
 #include "video_core/renderer_vulkan/vk_precompiled_kept.h"
@@ -1172,6 +1173,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
+    profile.has_broken_spirv_sabs = device.IsNvidia();
     profile.support_cooperative_hmma =
         device.IsCooperativeHmmaSupported() && TestCooperativeHmma(device);
     profile.support_cooperative_hmma_16x16x16 =
@@ -5899,6 +5901,14 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     used_pipelines_saved = std::chrono::steady_clock::now();
     size_t skipped_pipelines = 0;
     size_t queued_graphics = 0;
+    u32 prewarm_limit{};
+    u32 prewarmed{};
+    if (const char* target = std::getenv("DEKUBI_PREWARM_TITLE"); target && !PreloadAllPipelines()) {
+        u64 used{}, budget{};
+        if (device.MainHeapUsage(used, budget)) {
+            prewarm_limit = ExtraTitlePipelines(target, title_id, device.IsIntegrated(), used, budget);
+        }
+    }
     using GraphicsRecords = std::vector<std::vector<FileEnvironment>>;
     /// The records of one pipeline and their size in the file (for the memory log): in memory, or
     /// with EDEN_NX2_PREBUILD_STREAM where to read them again.
@@ -6189,11 +6199,14 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         if (!PreloadAllPipelines() &&
             (used_pipelines.empty() ? queued_graphics >= MaxPipelinesWithoutUsedList
                                     : !used_pipelines.contains(hash))) {
-            ++skipped_pipelines;
-            if (BackgroundPipelinesEnabled()) {
-                deferred_graphics.emplace_back(key, std::move(records));
+            if (prewarmed >= prewarm_limit || stop_loading.stop_requested()) {
+                ++skipped_pipelines;
+                if (BackgroundPipelinesEnabled()) {
+                    deferred_graphics.emplace_back(key, std::move(records));
+                }
+                return;
             }
-            return;
+            ++prewarmed;
         }
         ++queued_graphics;
 
@@ -6275,6 +6288,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                  "{} cached task/mesh pipeline records loaded under a key without vertex input "
                  "(FRITCHII_MESH_KEY_VERTEX_INPUT=1 keeps it)",
                  mesh_rekeyed);
+    }
+    if (prewarmed) {
+        LOG_INFO(Render_Vulkan, "Title prewarm queued {} additional graphics pipelines (cap {})",
+                 prewarmed, prewarm_limit);
     }
     if (PreloadAllPipelines() && queued_graphics > 10000) {
         LOG_WARNING(Render_Vulkan,
@@ -8330,8 +8347,14 @@ std::string PipelineCache::KeptStamp(const std::string& prepared_stamp, bool var
     // FRITCHII_PREP_OCCL_VARIANTS: a file that holds occlusion flag variants (NX2KEPT6 layout)
     // names them and their translation's version (OcclVariantTranslationVersion); without them
     // the stamp is what it was.
-    const std::string variant_part =
+    std::string variant_part =
         variants ? fmt::format(" occl-variants {}", OcclVariantTranslationVersion) : std::string{};
+    // Kept shaders embed the opt-in fog, exposure and bloom constants.
+    if (oot_visual_workaround && visual_workaround_title == 0x0400486024DEC000ULL) {
+        const auto scales = Shader::Optimization::OotVisualScales();
+        variant_part += fmt::format(" oot-scales {} {} {}", scales.fog, scales.exposure,
+                                    scales.bloom);
+    }
     return fmt::format("{}kept NX2KEPT5 cache {} settings {:#x} gpl {} oot {} {:016x} canonical "
                        "{}{}{}\n",
                        prepared_stamp, CACHE_VERSION, SpirvSettingsStamp(device),
@@ -10462,6 +10485,12 @@ bool PipelineCache::DrawMayBeSkipped() const {
     const int mode = AsyncDiscardMode();
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    // E can look up a missing pipeline while R is still playing earlier draws and clears.
+    // Finish those packets before E takes the texture lock and reads R's target history.
+    // Ready pipelines and repeated decisions for this lookup never need this wait.
+    if (VideoCommon::OneFollower::ShouldLend()) {
+        VideoCommon::OneFollower::Drain();
+    }
     // Classified in every mode, for the counts (with 1, the persistent column is what today's
     // rule drops for good); it runs per missing pipeline, not per draw.
     const VideoCommon::DrawTargets targets = texture_cache.ClassifyDrawTargets();

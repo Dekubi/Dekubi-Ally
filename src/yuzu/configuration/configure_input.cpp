@@ -48,6 +48,9 @@ void OnDockedModeChanged(bool last_state, bool new_state, Core::System& system) 
         return;
     }
 
+    LOG_INFO(Config, "OnDockedModeChanged: docked {} -> {}, powered_on={}, global={}", last_state,
+             new_state, system.IsPoweredOn(), Settings::values.use_docked_mode.UsingGlobal());
+
     if (!system.IsPoweredOn()) {
         return;
     }
@@ -225,6 +228,11 @@ void ConfigureInput::ApplyConfiguration() {
 
     const bool pre_docked_mode = Settings::IsDockedMode();
     const bool docked_mode_selected = ui->radioDocked->isChecked();
+    if (pre_docked_mode != docked_mode_selected) {
+        LOG_INFO(Config, "ConfigureInput::ApplyConfiguration: docked {} -> {}, global={}",
+                 pre_docked_mode, docked_mode_selected,
+                 Settings::values.use_docked_mode.UsingGlobal());
+    }
     Settings::values.use_docked_mode.SetValue(
         docked_mode_selected ? Settings::ConsoleMode::Docked : Settings::ConsoleMode::Handheld);
     OnDockedModeChanged(pre_docked_mode, docked_mode_selected, system);

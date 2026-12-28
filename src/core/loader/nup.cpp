@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,8 +8,10 @@
 #include <cstring>
 
 #include "common/logging.h"
+#include "common/settings.h"
 #include "common/string_util.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
@@ -93,13 +96,6 @@ std::unique_ptr<FileSys::NACP> BuildNacp(const NupContainer::PackageInfo& base,
     return nacp;
 }
 
-std::string DecodeVersion(u32 version) {
-    if (version == 0) {
-        return {};
-    }
-    return fmt::format("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF);
-}
-
 } // namespace
 
 AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
@@ -132,6 +128,7 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
     }
 
     const auto& program = nup->GetPackages()[*program_index];
+    const auto* raw_control = &program.nacp;
     base_title_id = program.title_id;
 
     // Title metadata lives on the base package (SPEC section 5.1), which is still present when
@@ -147,6 +144,9 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
     meta.localized_icons = program.localized_icons;
     if (base_index && *base_index != *program_index) {
         const auto& base = nup->GetPackages()[*base_index];
+        if (base.title_id == program.title_id && !base.nacp.empty()) {
+            raw_control = &base.nacp;
+        }
         if (!base.title_name.empty()) {
             meta.title_name = base.title_name;
         }
@@ -183,13 +183,19 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
 
     if (update_index) {
         const auto& update = nup->GetPackages()[*update_index];
-        display_version = update.display_version.empty() ? DecodeVersion(update.version)
-                                                         : update.display_version;
+        if (update.title_id == program.title_id && !update.nacp.empty()) {
+            raw_control = &update.nacp;
+        }
+        display_version = update.DisplayVersion();
     } else {
-        display_version = program.display_version.empty() ? DecodeVersion(program.version)
-                                                          : program.display_version;
+        display_version = program.DisplayVersion();
     }
-    nacp_file = BuildNacp(meta, display_version);
+    if (!raw_control->empty()) {
+        nacp_file = std::make_unique<FileSys::NACP>(
+            std::make_shared<FileSys::VectorVfsFile>(*raw_control, "control.nacp"));
+    } else {
+        nacp_file = BuildNacp(meta, display_version);
+    }
     if (!meta.icon.empty()) {
         icon_file = std::make_shared<FileSys::VectorVfsFile>(meta.icon, "icon.dat");
     } else {
@@ -203,21 +209,14 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
                 meta.localized_icons.front().second, "icon.dat");
         }
     }
-
-    const auto addon_count = std::count_if(nup->GetPackages().begin(), nup->GetPackages().end(),
-                                           [](const auto& package) {
-                                               return package.kind ==
-                                                      NupContainer::PackageKind::Addon;
-                                           });
-    if (addon_count > 0) {
-        LOG_WARNING(Loader,
-                    "NUP container has {} add-on content package(s); AoC mounting is not "
-                    "supported yet",
-                    addon_count);
-    }
 }
 
 AppLoader_NUP::~AppLoader_NUP() = default;
+
+u64 AppLoader_NUP::GetAddonBaseId() const {
+    const u64 dlc_base = nacp_file ? nacp_file->GetDLCBaseTitleId() : 0;
+    return dlc_base != 0 ? dlc_base : FileSys::GetAOCBaseTitleID(base_title_id);
+}
 
 FileType AppLoader_NUP::IdentifyType(const FileSys::VirtualFile& nup_file) {
     return FileSys::NupContainer::IsNupFile(nup_file) ? FileType::NUP : FileType::Error;
@@ -239,10 +238,16 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
         return result;
     }
 
-    system.GetFileSystemController().RegisterProcess(
-        process.GetProcessId(), base_title_id,
-        std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(),
-                                                system.GetFileSystemController()));
+    auto factory = std::make_shared<FileSys::RomFSFactory>(
+        *this, system.GetContentProvider(), system.GetFileSystemController());
+    const auto& disabled = Settings::values.disabled_addons;
+    const auto it = disabled.find(FileSys::GetBaseTitleID(base_title_id));
+    if (it == disabled.end() || std::ranges::find(it->second, "DLC") == it->second.end()) {
+        addon_romfs = nup->GetAddonRomFS(GetAddonBaseId());
+        factory->SetAddonRomFS(addon_romfs);
+    }
+    system.GetFileSystemController().RegisterProcess(process.GetProcessId(), base_title_id,
+                                                     std::move(factory));
 
     is_loaded = true;
     return result;
@@ -325,6 +330,14 @@ ResultStatus AppLoader_NUP::ReadControlData(FileSys::NACP& control) {
     }
     control = *nacp_file;
     return ResultStatus::Success;
+}
+
+ResultStatus AppLoader_NUP::ReadDisplayVersion(std::string& version) {
+    if (!display_version.empty()) {
+        version = display_version;
+        return ResultStatus::Success;
+    }
+    return AppLoader::ReadDisplayVersion(version);
 }
 
 ResultStatus AppLoader_NUP::ReadNSOModules(Modules& modules) {

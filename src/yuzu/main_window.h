@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 
@@ -557,6 +558,7 @@ private:
 #endif
 
     MultiplayerState* multiplayer_state = nullptr;
+    std::map<u64, QAction*> session_presets;
     bool use_recommended_mkw_settings = false;
     bool asked_recommended_mkw_settings = false;
 

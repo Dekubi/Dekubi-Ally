@@ -155,6 +155,9 @@ enum class QmdPatchOutcome : u8 {
 // EDEN_NX2_SPLIT=1 keeps the macros on the back; EDEN_NX2_SPLIT=0 runs everything on one thread.
 class GpuSplit {
 public:
+    GpuSplit();
+    ~GpuSplit();
+
     static GpuSplit& Get() {
         return instance;
     }
@@ -317,6 +320,17 @@ public:
     /// Any thread: has the back call the idle hook soon, between entries or at once if it sleeps.
     void RequestIdleHook() {
         hook_requested.store(true, std::memory_order_seq_cst);
+        wake.fetch_add(1, std::memory_order_seq_cst);
+        wake.notify_one();
+    }
+
+    /// Any thread: wakes the back thread to service GPU::TickWork() at the next entry boundary
+    /// or immediately when idle, avoiding head-of-line queuing behind SubmitList/ring batches.
+    void RequestTick() {
+        if (!back_running.load(std::memory_order_acquire)) {
+            return;
+        }
+        tick_requested.store(true, std::memory_order_seq_cst);
         wake.fetch_add(1, std::memory_order_seq_cst);
         wake.notify_one();
     }
@@ -2919,6 +2933,7 @@ private:
     std::atomic<u64> fence_busy_position{~u64{0}};
     std::atomic<u64> fence_quiet_epoch{};
     alignas(64) std::atomic<bool> hook_requested{};
+    std::atomic<bool> tick_requested{};
     std::atomic<bool> back_running{};
 
     // 128 bytes: x86 spatial prefetchers pull 64-byte lines in pairs. back_waiting and wake are

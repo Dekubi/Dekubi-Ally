@@ -19,6 +19,9 @@
 #include "video_core/nx2_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#ifdef EGLANTINE_STREAMLINE
+#include "video_core/vulkan_common/streamline.h"
+#endif
 #include "video_core/vulkan_common/vk_enum_string_helper.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -128,10 +131,103 @@ Swapchain::Swapchain(
     , device{device_}
     , scheduler{scheduler_}
 {
+    if (device.ReflexMode()) {
+        PrepareReflex();
+    }
     Create(surface, width_, height_);
 }
 
-Swapchain::~Swapchain() = default;
+Swapchain::~Swapchain() {
+    present_counter.Reset();
+}
+
+// Native Vulkan path adapted from MKW-THWOMP 0.4.0 vk_reflex.c. No Streamline
+// interposition or replacement of the emulator's render/present fences.
+void Swapchain::PrepareReflex() {
+    const auto& logical = device.GetLogical();
+    const auto proc = device.GetDispatchLoader().vkGetDeviceProcAddr;
+    if (!proc) {
+        return;
+    }
+    set_latency_mode = reinterpret_cast<PFN_vkSetLatencySleepModeNV>(
+        proc(*logical, "vkSetLatencySleepModeNV"));
+    latency_sleep = reinterpret_cast<PFN_vkLatencySleepNV>(proc(*logical, "vkLatencySleepNV"));
+    latency_marker = reinterpret_cast<PFN_vkSetLatencyMarkerNV>(
+        proc(*logical, "vkSetLatencyMarkerNV"));
+    if (!set_latency_mode || !latency_sleep || !latency_marker) {
+        LOG_WARNING(Render_Vulkan, "Reflex disabled: missing Vulkan device functions");
+        return;
+    }
+    const VkSemaphoreTypeCreateInfo timeline{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+        .pNext = nullptr,
+        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+        .initialValue = 0,
+    };
+    try {
+        latency_semaphore = logical.CreateSemaphore({
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            .pNext = &timeline,
+            .flags = 0,
+        });
+    } catch (const vk::Exception& e) {
+        if (e.GetResult() == VK_ERROR_DEVICE_LOST) {
+            throw;
+        }
+        LOG_WARNING(Render_Vulkan, "Reflex semaphore unavailable: {}", e.what());
+    }
+}
+
+void Swapchain::ActivateReflex() {
+    const VkLatencySleepModeInfoNV info{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
+        .pNext = nullptr,
+        .lowLatencyMode = VK_TRUE,
+        .lowLatencyBoost = device.ReflexMode() == 2 ? VK_TRUE : VK_FALSE,
+        .minimumIntervalUs = 0,
+    };
+    const auto result = set_latency_mode(*device.GetLogical(), *swapchain, &info);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        vk::Check(result);
+    }
+    reflex_active = result == VK_SUCCESS;
+    LOG_INFO(Render_Vulkan, "Reflex mode {}: {}", device.ReflexMode(), string_VkResult(result));
+}
+
+void Swapchain::ReflexSleep() {
+    if (!reflex_active) {
+        return;
+    }
+    const VkLatencySleepInfoNV info{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
+        .pNext = nullptr,
+        .signalSemaphore = *latency_semaphore,
+        .value = ++latency_value,
+    };
+    const auto result = latency_sleep(*device.GetLogical(), *swapchain, &info);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        vk::Check(result);
+    }
+    // This is only a pacing signal. Never replace a render completion wait with this timeout.
+    if (result != VK_SUCCESS || !latency_semaphore.Wait(latency_value, 50'000'000)) {
+        reflex_active = false;
+        LOG_WARNING(Render_Vulkan, "Reflex sleep failed or timed out ({}), reverting to host pacing",
+                    string_VkResult(result));
+    }
+}
+
+void Swapchain::ReflexMarker(VkLatencyMarkerNV marker, u64 id) const {
+    if (!reflex_active || id == 0) {
+        return;
+    }
+    const VkSetLatencyMarkerInfoNV info{
+        .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
+        .pNext = nullptr,
+        .presentID = id,
+        .marker = marker,
+    };
+    latency_marker(*device.GetLogical(), *swapchain, &info);
+}
 
 void Swapchain::Create(
     VkSurfaceKHR_T* surface_,
@@ -238,7 +334,7 @@ bool Swapchain::AcquireNextImage(bool may_flush) {
     return false;
 }
 
-u64 Swapchain::Present(VkSemaphore render_semaphore) {
+u64 Swapchain::Present(VkSemaphore render_semaphore, bool generated) {
     const auto present_queue{device.GetPresentQueue()};
     // Ids for vkWaitForPresentKHR (the host frame pacer). They only have to increase per
     // swapchain, so one counter serves every swapchain this object creates.
@@ -263,7 +359,25 @@ u64 Swapchain::Present(VkSemaphore render_semaphore) {
     std::scoped_lock lock{scheduler.submit_mutex};
     Common::Nx2Hitch::StallLeave(lock_stall);
     const auto present_stall = Common::Nx2Hitch::StallEnter("present: vkQueuePresentKHR");
+    ReflexMarker(VK_LATENCY_MARKER_PRESENT_START_NV, present_id);
+#ifdef EGLANTINE_STREAMLINE
+    if (Streamline::HasFrameGeneration()) Streamline::BeginPresent();
+#endif
     const VkResult present_result = present_queue.Present(present_info);
+#ifdef EGLANTINE_STREAMLINE
+    if (Streamline::HasFrameGeneration()) {
+        const auto extra = Streamline::EndPresent(present_result == VK_SUCCESS ||
+                                                   present_result == VK_SUBOPTIMAL_KHR);
+        if (extra) {
+            VideoCore::FrameGen::active_backend.store(VideoCore::FrameGen::Backend::DlssG,
+                                                       std::memory_order_relaxed);
+            for (u32 i = 0; i < extra; ++i) {
+                present_counter.Record(true, std::chrono::steady_clock::now());
+            }
+        }
+    }
+#endif
+    ReflexMarker(VK_LATENCY_MARKER_PRESENT_END_NV, present_id);
     Common::Nx2Hitch::StallLeave(present_stall);
     Common::Nx2Hitch::StallPresented();
     bool queued = false;
@@ -291,6 +405,10 @@ u64 Swapchain::Present(VkSemaphore render_semaphore) {
     ++frame_index;
     if (frame_index >= image_count) {
         frame_index = 0;
+    }
+    // A zero ID also means the extension is unavailable. Use the queue result itself.
+    if (queued) {
+        present_counter.Record(generated, std::chrono::steady_clock::now());
     }
     return queued ? present_id : 0;
 }
@@ -385,11 +503,33 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
         format_list.pNext = std::exchange(swapchain_ci.pNext, &format_list);
         swapchain_ci.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
     }
+    const VkSwapchainLatencyCreateInfoNV latency_info{
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+        .pNext = swapchain_ci.pNext,
+        .latencyModeEnable = VK_TRUE,
+    };
+    if (latency_semaphore) {
+        swapchain_ci.pNext = &latency_info;
+    }
     // Request the size again to reduce the possibility of a TOCTOU race condition.
     const auto updated_capabilities = physical_device.GetSurfaceCapabilitiesKHR(VkSurfaceKHR(surface));
     swapchain_ci.imageExtent = ChooseSwapExtent(updated_capabilities, width, height);
     // Don't add code within this and the swapchain creation.
-    swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+    try {
+        swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+    } catch (const vk::Exception& e) {
+        if (!latency_semaphore || (e.GetResult() != VK_ERROR_INITIALIZATION_FAILED &&
+                                   e.GetResult() != VK_ERROR_FEATURE_NOT_PRESENT &&
+                                   e.GetResult() != VK_ERROR_EXTENSION_NOT_PRESENT)) {
+            throw;
+        }
+        LOG_WARNING(Render_Vulkan, "Retrying swapchain without Reflex: {}", e.what());
+        swapchain_ci.pNext = latency_info.pNext;
+        swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+    }
+    if (swapchain_ci.pNext == &latency_info) {
+        ActivateReflex();
+    }
 
     extent = swapchain_ci.imageExtent;
 
@@ -412,7 +552,18 @@ void Swapchain::CreateSemaphores() {
                           [this] { return device.GetLogical().CreateSemaphore(); });
 }
 
+void Swapchain::SuspendForExternalPresentation() {
+    if (!swapchain) return;
+    std::scoped_lock lock{scheduler.submit_mutex};
+    const auto result = device.GetLogical().WaitIdle();
+    if (result == VK_ERROR_DEVICE_LOST) device.ReportLoss();
+    vk::Check(result);
+    Destroy();
+    present_counter.Reset();
+}
+
 void Swapchain::Destroy() {
+    reflex_active = false;
     frame_index = 0;
     present_semaphores.clear();
     render_semaphores.clear();

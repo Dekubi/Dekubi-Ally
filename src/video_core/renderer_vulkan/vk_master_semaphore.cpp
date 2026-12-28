@@ -16,6 +16,7 @@
 #include "common/settings.h"
 #include "video_core/link_stats.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
+#include "video_core/renderer_vulkan/vk_wait_stall.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -198,6 +199,7 @@ void MasterSemaphore::Wait(u64 tick) {
             // leaves a handheld frozen for good.
             u64 known = KnownGpuTick();
             auto last_progress = std::chrono::steady_clock::now();
+            WaitStall stall{last_progress};
             while (!semaphore.Wait(tick, 250'000'000)) {
                 Refresh();
                 if (IsFree(tick)) {
@@ -205,21 +207,30 @@ void MasterSemaphore::Wait(u64 tick) {
                 }
                 const auto now = std::chrono::steady_clock::now();
                 const u64 now_known = KnownGpuTick();
+                const u64 submitted = queue_submitted_tick.load(std::memory_order_acquire);
                 // Only submitted work counts: a tick not submitted yet is not a GPU stall.
-                if (now_known != known ||
-                    tick > queue_submitted_tick.load(std::memory_order_acquire)) {
+                if (now_known != known || tick > submitted) {
                     known = now_known;
                     last_progress = now;
                     continue;
+                }
+                if (stall.Poll(now)) {
+                    LOG_WARNING(Render_Vulkan,
+                                "GPU wait stall ({} ms): waiting for tick {}, GPU at tick {}, "
+                                "last submitted tick {}",
+                                stall.Elapsed(now).count(), tick, now_known, submitted);
                 }
                 if (now - last_progress >= watchdog) {
                     LOG_CRITICAL(Render_Vulkan,
                                  "GPU unresponsive (EDEN_NX2_GPU_WATCHDOG={} s): tick {} not "
                                  "reached, GPU at tick {}, last submitted tick {}; closing",
-                                 watchdog.count(), tick, now_known,
-                                 queue_submitted_tick.load(std::memory_order_acquire));
+                                 watchdog.count(), tick, now_known, submitted);
                     throw vk::Exception(VK_ERROR_DEVICE_LOST);
                 }
+            }
+            if (const auto total = stall.End(std::chrono::steady_clock::now())) {
+                LOG_WARNING(Render_Vulkan, "GPU wait stall resolved after {} ms (tick {})",
+                            total->count(), tick);
             }
         }
     } catch (const vk::Exception& exception) {

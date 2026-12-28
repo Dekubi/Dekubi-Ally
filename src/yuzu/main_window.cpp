@@ -36,6 +36,7 @@ struct Dekubi_HighRes_Process_Boost {
 #include "common/game_presets.h"
 #include "common/shutdown_progress.h"
 #include "common/settings.h"
+#include "video_core/frame_gen/runtime_status.h"
 #include "common/settings_enums.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
@@ -706,6 +707,9 @@ void MainWindow::MigrateFriztiSettings() {
 }
 
 void MainWindow::AskOotFrameRate() {
+    if (close_pending) {
+        return;
+    }
     QMessageBox box(this);
     box.setWindowTitle(tr("Ocarina of Time frame rate"));
     box.setIcon(QMessageBox::Question);
@@ -1327,7 +1331,10 @@ void MainWindow::InitializeWidgets() {
     dock_status_button = new QPushButton();
     dock_status_button->setObjectName(QStringLiteral("DockingStatusBarButton"));
     dock_status_button->setFocusPolicy(Qt::NoFocus);
-    connect(dock_status_button, &QPushButton::clicked, this, &MainWindow::OnToggleDockedMode);
+    connect(dock_status_button, &QPushButton::clicked, this, [this] {
+        LOG_INFO(Frontend, "Docked mode toggle requested via status bar button");
+        OnToggleDockedMode();
+    });
     dock_status_button->setCheckable(true);
     UpdateDockedButton();
     dock_status_button->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1338,6 +1345,7 @@ void MainWindow::InitializeWidgets() {
                 for (auto const& pair : ConfigurationShared::use_docked_mode_texts_map) {
                     context_menu.addAction(pair.second, [this, &pair] {
                         if (pair.first != Settings::values.use_docked_mode.GetValue()) {
+                            LOG_INFO(Frontend, "Docked mode toggle requested via status bar context menu");
                             OnToggleDockedMode();
                         }
                     });
@@ -1550,7 +1558,10 @@ void MainWindow::InitializeHotkeys() {
         }
     });
     connect_shortcut(QStringLiteral("Change Adapting Filter"), &MainWindow::OnToggleAdaptingFilter);
-    connect_shortcut(QStringLiteral("Change Docked Mode"), &MainWindow::OnToggleDockedMode);
+    connect_shortcut(QStringLiteral("Change Docked Mode"), [this] {
+        LOG_INFO(Frontend, "Docked mode toggle requested via hotkey/shortcut (Change Docked Mode)");
+        OnToggleDockedMode();
+    });
     connect_shortcut(QStringLiteral("Change GPU Mode"), &MainWindow::OnToggleGpuAccuracy);
     connect_shortcut(QStringLiteral("Audio Mute/Unmute"), &MainWindow::OnMute);
     connect_shortcut(QStringLiteral("Audio Volume Down"), &MainWindow::OnDecreaseVolume);
@@ -1767,6 +1778,14 @@ void MainWindow::ConnectMenuEvents() {
     ui->menu_Emulation->insertAction(ui->action_Configure, action_prepare_shaders_now);
     ui->menu_Emulation->insertSeparator(ui->action_Configure);
     connect_menu(action_prepare_shaders_now, &MainWindow::OnPrepareShadersNow);
+    auto* presets = new QMenu(tr("Game presets (next launch)"), ui->menu_Emulation);
+    ui->menu_Emulation->insertMenu(ui->action_Configure, presets);
+    for (const auto& preset : Settings::SessionPresets) {
+        auto* action = presets->addAction(QString::fromUtf8(preset.title));
+        action->setCheckable(true);
+        action->setStatusTip(tr("Apply on launch until Dekubi closes. Saved preferences are unchanged."));
+        session_presets.emplace(preset.id, action);
+    }
     connect_menu(ui->action_Configure, &MainWindow::OnConfigure);
     connect_menu(ui->action_Configure_Current_Game, &MainWindow::OnConfigurePerGame);
 
@@ -2257,7 +2276,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         QtCommon::system->ApplySettings();
     }
 
-    if (title_id == Settings::MarioKartWorldProgramId && !asked_recommended_mkw_settings) {
+    const auto preset = session_presets.find(title_id);
+    const bool use_session_preset = type == StartGameType::Normal &&
+                                    preset != session_presets.end() && preset->second->isChecked();
+    if (!use_session_preset && title_id == Settings::MarioKartWorldProgramId &&
+        !asked_recommended_mkw_settings) {
         asked_recommended_mkw_settings = true;
         use_recommended_mkw_settings =
             QMessageBox::question(
@@ -2271,14 +2294,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
         LOG_INFO(Config, "MKW recommended settings accepted: {}", use_recommended_mkw_settings);
     }
-    if (Settings::ApplyMarioKartWorldPreset(Settings::values, title_id,
-                                          use_recommended_mkw_settings)) {
-        QtCommon::system->ApplySettings();
-        Settings::UpdateGPUAccuracy();
-        LOG_INFO(Config, "Applied recommended MKW settings after per-game configuration");
-    }
-    Settings::LogSettings();
-
     if (UISettings::values.select_user_on_boot && !user_flag_cmd_line) {
         const Core::Frontend::ProfileSelectParameters parameters{
             .mode = Service::AM::Frontend::UiMode::UserSelector,
@@ -2329,13 +2344,40 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     // Automatically run SCSKiller pre-launch checks (driver stamp, NVIDIA cache unlock, fast-path prep).
     LichiiUi::RunScsKillerOnGameLaunch();
 
+    // Profile selection and loose RomFS preparation can cancel or run a nested event loop.
+    // Apply the session settings only when the core is ready to consume them.
+    if (close_pending) {
+        return;
+    }
+    const bool applied = use_session_preset
+                             ? Settings::ApplySessionPreset(Settings::values, title_id)
+                             : Settings::ApplyMarioKartWorldPreset(Settings::values, title_id,
+                                                                  use_recommended_mkw_settings);
+    if (applied) {
+        QtCommon::system->ApplySettings();
+        Settings::UpdateGPUAccuracy();
+        LOG_INFO(Config, "Applied {} preset for {:016X}",
+                 use_session_preset ? "session" : "handheld MKW", title_id);
+    }
+    Settings::LogSettings();
+
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params)) {
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
+        if (applied) {
+            Settings::RestoreGlobalState(false);
+            UpdateStatusButtons();
+            LOG_INFO(Config, "Rolled back session preset after failed core load: docked={}, global={}",
+                     Settings::IsDockedMode(), Settings::values.use_docked_mode.UsingGlobal());
+        }
         return;
     }
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
+    if (applied && title_id == Settings::MarioKartWorldProgramId) {
+        LOG_INFO(Config, "MKW mode after core load: docked={}, global={}",
+                 Settings::IsDockedMode(), Settings::values.use_docked_mode.UsingGlobal());
+    }
 
     QtCommon::system->SetShuttingDown(false);
     game_list->setDisabled(true);
@@ -4174,6 +4216,8 @@ void MainWindow::OnToggleDockedMode() {
 
     Settings::values.use_docked_mode.SetValue(is_docked ? Settings::ConsoleMode::Handheld
                                                         : Settings::ConsoleMode::Docked);
+    LOG_INFO(Config, "OnToggleDockedMode: docked {} -> {}, global={}", is_docked, !is_docked,
+             Settings::values.use_docked_mode.UsingGlobal());
     UpdateDockedButton();
     OnDockedModeChanged(is_docked, !is_docked, *QtCommon::system);
 }
@@ -5187,6 +5231,9 @@ void MainWindow::OnCheckForUpdates() {
 }
 
 void MainWindow::OnEmulatorUpdateAvailable() {
+    if (close_pending) {
+        return;
+    }
     const auto result = update_future.result();
     const bool manual = std::exchange(update_check_manual, false);
     if (result.failure != UpdateChecker::Failure::None) {
@@ -5256,6 +5303,9 @@ void MainWindow::OfferPendingUpdate() {
 }
 
 void MainWindow::ShowRestartNote() {
+    if (close_pending) {
+        return;
+    }
     if (QApplication::activeModalWidget() != nullptr) {
         QTimer::singleShot(1000, this, &MainWindow::ShowRestartNote);
         return;
@@ -5483,7 +5533,8 @@ void MainWindow::UpdateStatusBar() {
             const QString arrow = QStringLiteral(" %1 ").arg(QChar(0x2192));
             const QString dot = QStringLiteral(" %1 ").arg(QChar(0x00B7));
             if (picture->backend >= 2 && picture->output_height != 0) {
-                const QString name = picture->backend == 4   ? QStringLiteral("DLSS")
+                const QString name = picture->backend == 6   ? QStringLiteral("PSSR")
+                                     : picture->backend == 4 ? QStringLiteral("DLSS")
                                      : picture->backend == 5 ? QStringLiteral("XeSS")
                                      : picture->backend == 3 ? QStringLiteral("FSR 4")
                                                              : QStringLiteral("FSR 3.1");
@@ -5558,38 +5609,21 @@ void MainWindow::UpdateStatusBar() {
     QString fpsText;
 #ifdef HAS_LSFG
     if (Settings::FrameGenActive()) {
-        const u32 mult = Settings::FrameGenMultiplier();
-        const double gen_fps = real_fps * static_cast<double>(mult - 1);
-        const double total_fps = real_fps * static_cast<double>(mult);
+        const auto rates = VideoCore::FrameGen::queued_rates.load(std::memory_order_relaxed);
 
-        QString type_name;
-        switch (Settings::values.frame_gen_type.GetValue()) {
-        case Settings::FrameGenType::Fsr3:
-            type_name = QStringLiteral("FSR 3.1");
-            break;
-        case Settings::FrameGenType::Lsfg:
-            type_name = QStringLiteral("LSFG");
-            break;
-        case Settings::FrameGenType::DlssG:
-            type_name = QStringLiteral("DLSS-G");
-            break;
-        case Settings::FrameGenType::XessFg:
-            type_name = QStringLiteral("XeSS-FG");
-            break;
-        case Settings::FrameGenType::AnrFg:
-            type_name = QStringLiteral("ANR-FG");
-            break;
-        default:
-            type_name = QStringLiteral("FG");
-            break;
-        }
-
-        fpsText = tr("Real: %1 FPS | Gen: %2 FPS (%3 Total, %4 %5x)")
+        using Backend = VideoCore::FrameGen::Backend;
+        const auto backend = VideoCore::FrameGen::active_backend.load(std::memory_order_relaxed);
+        const QString type_name = backend == Backend::FidelityFX    ? QStringLiteral("AMD FSR FG")
+                                  : backend == Backend::XeFG        ? QStringLiteral("XeSS-FG")
+                                  : backend == Backend::DlssG       ? QStringLiteral("DLSS-G")
+                                  : backend == Backend::Lsfg        ? QStringLiteral("LSFG")
+                                  : backend == Backend::OpticalFlow ? tr("Optical flow")
+                                                                    : tr("FG inactive");
+        fpsText = tr("Game: %1 FPS | Queued: %2 FPS (%3 generated, %4)")
                       .arg(std::round(real_fps), 0, 'f', 0)
-                      .arg(std::round(gen_fps), 0, 'f', 0)
-                      .arg(std::round(total_fps), 0, 'f', 0)
-                      .arg(type_name)
-                      .arg(mult);
+                      .arg(std::round(rates.real + rates.generated), 0, 'f', 0)
+                      .arg(std::round(rates.generated), 0, 'f', 0)
+                      .arg(type_name);
     } else
 #endif
     {

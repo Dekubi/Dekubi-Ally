@@ -36,10 +36,12 @@
 #endif
 
 #include "video_core/host_shaders/ocarina_camera_motion_comp_spv.h"
+#include "video_core/host_shaders/ocarina_invert_depth_comp_spv.h"
 #include "video_core/host_shaders/ocarina_actor_motion_frag_spv.h"
 #include "video_core/host_shaders/ocarina_actor_motion_vert_spv.h"
 #include "video_core/host_shaders/ocarina_motion_view_comp_spv.h"
 #include "video_core/renderer_vulkan/vk_ocarina_camera_motion.h"
+#include "video_core/renderer_vulkan/present/temporal_effects.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/small_card.h"
@@ -474,10 +476,11 @@ public:
     }
     void RecordOutput(Scheduler& scheduler, const void* descriptors,
                       const OcarinaUpscaler& upscaler, VkExtent2D extent, u64 frame,
-                      bool reset) {
+                      bool reset, const Fsr4Upscaler* selected_fsr4 = nullptr) {
         scheduler.DisturbVertexBindings(); // its replay binds a vertex buffer
-        scheduler.Record([this, descriptors, &upscaler, extent, frame, reset](vk::CommandBuffer cmd) {
-            if (upscaler.EvaluationFailed()) {
+        scheduler.Record([this, descriptors, &upscaler, extent, frame, reset,
+                          selected_fsr4](vk::CommandBuffer cmd) {
+            if (upscaler.EvaluationFailed() || (selected_fsr4 && selected_fsr4->Failed())) {
                 return;
             }
             const VkMemoryBarrier before{
@@ -636,6 +639,7 @@ public:
 };
 
 constexpr VkFormat LIVE_COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat INVERTED_DEPTH_FORMAT = VK_FORMAT_R32_SFLOAT;
 constexpr VkFormat EFFECTS_FORMAT = VK_FORMAT_R8_UNORM;
 // Streamline has no R8_UNORM: it rejects such a mask as "undefined format" and DLSS never sees it.
 constexpr VkFormat BIAS_FORMAT = VK_FORMAT_R16_SFLOAT;
@@ -684,6 +688,8 @@ struct OcarinaFrameSlot {
     vk::ImageView motion_view;
     vk::Image color;
     vk::ImageView color_view;
+    vk::Image inverted_depth;
+    vk::ImageView inverted_depth_view;
     std::unique_ptr<ActorOverlay> overlay;
 };
 
@@ -744,21 +750,24 @@ struct OcarinaUpscaler::Impl {
                             error.what());
             }
         }
-        // FSR 4 when it's turned on and AMD's runtime offers it; on non-RDNA4 GPUs (NVIDIA,
-        // RDNA 2/3, Intel), use Dekubi's native Vulkan PSSR / FSR4-style temporal upscaler.
+        // The runtime creates its context only once the first frame's dimensions are known.
         if (!xess && Fsr4Upscaler::IsWanted(device)) {
             try {
                 fsr4 = std::make_unique<Fsr4Upscaler>(device, scheduler, allocator);
+                if (fsr4->UsesInt8()) {
+                    invert_depth_pass = std::make_unique<OcarinaColorPass>(
+                        device, scheduler, pool, OCARINA_INVERT_DEPTH_COMP_SPV);
+                }
             } catch (const vk::Exception& error) {
-                LOG_WARNING(Render_Vulkan,
-                            "Ocarina hardware FSR 4 unavailable ({}); using custom native Vulkan "
-                            "PSSR / FSR4-style temporal upscaler",
-                            error.what());
+                fsr4.reset();
+                LOG_WARNING(Render_Vulkan, "Ocarina FSR 4 unavailable ({})", error.what());
             }
         }
-        if (!xess && !fsr4 &&
+        // Keep native PSSR available if INT8 context creation or dispatch fails later.
+        if (!xess &&
             Settings::values.oot_anti_aliasing.GetValue() == Settings::OotAntiAliasing::Pssr) {
             pssr = std::make_unique<PssrUpscaler>(device, scheduler, allocator, pool, queue);
+            return;
         }
         if (!Fsr3Upscaler::IsSupported(device)) {
             if (!xess && !pssr) {
@@ -820,6 +829,7 @@ struct OcarinaUpscaler::Impl {
     }
     CameraMotionPass motion_pass;
     OcarinaColorPass color_pass;
+    std::unique_ptr<OcarinaColorPass> invert_depth_pass;
     OcarinaColorPass output_pass;
     std::unique_ptr<OcarinaColorPass> motion_view_pass; ///< FRITCHII_OOT_MOTION_VIEW
     std::array<std::unique_ptr<OcarinaFrameSlot>, 4> slots;
@@ -1100,7 +1110,35 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
         });
     }
     bool used_fsr4 = false;
-    if (!used_xess && state.UsesFsr4()) {
+    bool try_fsr4 = !used_xess && state.UsesFsr4();
+    Fsr4Upscaler::Image fsr_depth{depth_image, VK_FORMAT_D32_SFLOAT, DEPTH_RANGE,
+                                 VK_IMAGE_ASPECT_DEPTH_BIT};
+    if (try_fsr4 && state.invert_depth_pass) {
+        // Slot reuse waits for the old frame. Preserve the scene depth for motion and fallback.
+        if (!resources.inverted_depth_view) {
+            try {
+                resources.inverted_depth = CreateOcarinaImage(
+                    state.allocator, extent, INVERTED_DEPTH_FORMAT,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                resources.inverted_depth_view = CreateOcarinaView(
+                    state.device, *resources.inverted_depth, INVERTED_DEPTH_FORMAT);
+            } catch (const vk::Exception& error) {
+                LOG_WARNING(Render_Vulkan, "INT8 depth unavailable ({}), using native PSSR",
+                            error.what());
+                try_fsr4 = false;
+            }
+        }
+        if (resources.inverted_depth_view) {
+            state.queue.Acquire(state.scheduler, 2);
+            state.queue.AddSampledImage(depth, sampler);
+            state.queue.AddImage(*resources.inverted_depth_view);
+            state.invert_depth_pass->Record(state.scheduler, state.queue.UpdateData(),
+                                            *resources.inverted_depth, extent);
+            fsr_depth = {*resources.inverted_depth, INVERTED_DEPTH_FORMAT, COLOR_RANGE,
+                         VK_IMAGE_ASPECT_COLOR_BIT};
+        }
+    }
+    if (try_fsr4) {
         const auto now = std::chrono::steady_clock::now();
         const f32 elapsed = state.last_evaluation
             ? std::chrono::duration<f32, std::milli>(now - *state.last_evaluation).count() : 16.67f;
@@ -1108,7 +1146,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             static_cast<f32>(Settings::values.fsr_sharpening_slider.GetValue()) / 100.0f);
         used_fsr4 = state.fsr4->Upscale({
             .color = {*resources.color, LIVE_COLOR_FORMAT, COLOR_RANGE, VK_IMAGE_ASPECT_COLOR_BIT},
-            .depth = {depth_image, VK_FORMAT_D32_SFLOAT, DEPTH_RANGE, VK_IMAGE_ASPECT_DEPTH_BIT},
+            .depth = fsr_depth,
             .motion_vectors = {*resources.motion, MOTION_FORMAT, COLOR_RANGE,
                                VK_IMAGE_ASPECT_COLOR_BIT},
             .reactive = bias_image ? std::optional{Fsr4Upscaler::Image{
@@ -1116,7 +1154,7 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             .render_size = extent,
             .upscale_size = output_extent,
             .frame_time_ms = elapsed,
-            .reset = reset || elapsed > 250.0f,
+            .reset = reset || state.output_pssr || elapsed > 250.0f,
             .sharpen = sharpness > 0.0f,
             .sharpness = sharpness,
             .vertical_fov = 2.0f * std::atan(1.0f / projection_y),
@@ -1194,6 +1232,21 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
     state.output_fsr4 = used_fsr4;
     state.output_xess = used_xess;
     state.output_pssr = used_pssr;
+    if (const auto picture = VideoCommon::ReadOcarinaPicture(); picture && picture->backend != 4) {
+        const u32 backend = used_xess ? 5U : used_pssr ? 6U : used_fsr4 ? 3U : 2U;
+        if (picture->backend != backend) {
+            VideoCommon::PublishOcarinaPicture(backend, picture->input_height, picture->input_up_to,
+                                               picture->output_height);
+        }
+    }
+    VkImageView enhanced{};
+    if (auto* effects = state.scheduler.temporal_effects) {
+        effects->Capture({depth, *resources.motion_view, extent, {1.0f, 1.0f}, jitter,
+                          2.0f * std::atan(1.0f / projection_y), false, reset});
+        if (target && !VideoCommon::OcarinaMotionView()) {
+            enhanced = effects->Enhance({state.OutputView(), {}}, output_extent).view;
+        }
+    }
     // A resize can submit the inputs before recording evaluation, so keep the later tick.
     resources.tick = state.scheduler.CurrentTick();
     if (target) {
@@ -1211,10 +1264,11 @@ bool OcarinaUpscaler::Record(VkImageView color, VkImageView depth, VkImageView t
             state.motion_view_pass->RecordOutput(state.scheduler, state.queue.UpdateData(), *this,
                                                  target_extent, frame, reset);
         } else {
-            state.queue.AddSampledImage(state.OutputView(), output_sampler);
+            state.queue.AddSampledImage(enhanced ? enhanced : state.OutputView(), output_sampler);
             state.queue.AddImage(target);
             state.output_pass.RecordOutput(state.scheduler, state.queue.UpdateData(), *this,
-                                           target_extent, frame, reset);
+                                           target_extent, frame, reset,
+                                           used_fsr4 ? state.fsr4.get() : nullptr);
         }
     }
     state.scheduler.InvalidateState();

@@ -12,6 +12,7 @@ layout(push_constant) uniform PushConstants {
     vec2 render_size;
     float blend_factor; // timestamp between 0.0 and 1.0
     float flow_scale;
+    uint synthesis;
 };
 
 // ΓöÇΓöÇ Optimized 3├ù3 motion vector median using textureGather ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -71,6 +72,50 @@ vec2 sampleMotionMedian(vec2 uv) {
     return vec2(xlo[4], ylo[4]);
 }
 
+// Adapted from MKW-THWOMP 0.4.0 fg_synth.comp. Our dense field runs in the opposite
+// direction and stores half-resolution texels, not the donor's 16-pixel blocks.
+float matchError(vec4 a, vec4 b) {
+    vec3 delta = abs(a.rgb - b.rgb);
+    return max(delta.r, max(delta.g, delta.b));
+}
+
+vec4 synthesize(vec2 uv) {
+    ivec2 size = textureSize(MotionVectors, 0);
+    // The coarse-to-fine backend stores one full-pixel vector per padded 16x16 block.
+    vec2 field_uv = synthesis == 3u ? uv * render_size / (16.0 * vec2(size)) : uv;
+    ivec2 center = ivec2(field_uv * vec2(size));
+    float best = 1e9;
+    vec4 prev = vec4(0.0);
+    vec4 curr = vec4(0.0);
+    // First compare the filtered and stationary hypotheses. Only search the surrounding
+    // vectors on a disagreement in the full mode. The 0.01 bias keeps flat areas stable.
+    int candidates = synthesis >= 2u ? 11 : 2;
+    for (int i = 0; i < candidates; ++i) {
+        vec2 v = vec2(0.0);
+        if (i == 0) {
+            v = textureLod(MotionVectors, field_uv, 0.0).xy;
+        } else if (i > 1) {
+            ivec2 delta = ivec2((i - 2) % 3, (i - 2) / 3) - 1;
+            v = texelFetch(MotionVectors, clamp(center + delta, ivec2(0), size - 1), 0).xy;
+        }
+        v /= synthesis == 3u ? render_size : vec2(size);
+        vec4 a = textureLod(PreviousFrame, clamp(uv + blend_factor * v, 0.0, 1.0), 0.0);
+        vec4 b = textureLod(CurrentFrame, clamp(uv - (1.0 - blend_factor) * v, 0.0, 1.0), 0.0);
+        float error = matchError(a, b) + (i == 0 ? 0.0 : 0.01);
+        if (error < best) {
+            best = error;
+            prev = a;
+            curr = b;
+        }
+        if (best <= 0.01 || (i == 1 && best <= 0.08)) {
+            break;
+        }
+    }
+    float agreement = 1.0 - smoothstep(0.08, 0.25, best);
+    vec4 nearest = blend_factor < 0.5 ? prev : curr;
+    return mix(nearest, mix(prev, curr, blend_factor), agreement);
+}
+
 void main() {
     ivec2 pixel_coord = ivec2(gl_GlobalInvocationID.xy);
     if (pixel_coord.x >= int(render_size.x) || pixel_coord.y >= int(render_size.y)) {
@@ -78,6 +123,10 @@ void main() {
     }
 
     vec2 uv = (vec2(pixel_coord) + 0.5) * inv_render_size;
+    if (synthesis != 0u) {
+        imageStore(OutGeneratedFrame, pixel_coord, synthesize(uv));
+        return;
+    }
 
     // Median-filtered motion vector (reduces outlier jitter). The flow stores, per current-frame
     // pixel, the offset in flow texels to where it was in the previous frame; convert to UV.

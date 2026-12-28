@@ -43,6 +43,8 @@ static const std::map<Settings::NvidiaDlssQuality, QString> nvidia_dlss_quality_
     {Settings::NvidiaDlssQuality::Automatic,
      QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Auto"))},
     {Settings::NvidiaDlssQuality::Native, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "DLAA"))},
+    {Settings::NvidiaDlssQuality::UltraQuality,
+     QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Ultra Quality"))},
     {Settings::NvidiaDlssQuality::Quality,
      QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Quality"))},
     {Settings::NvidiaDlssQuality::Balanced,

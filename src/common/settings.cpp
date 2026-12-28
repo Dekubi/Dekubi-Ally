@@ -173,9 +173,10 @@ std::optional<u32> OcarinaRenderHeight() {
         }
         return chosen;
     }
-    // Map Upscaler quality preset (Native / Quality / Balanced / Performance / Ultra Performance)
-    // to built-in OoT render heights across DLSS, PSSR (FSR 4 INT8), XeSS, FSR 4, and FSR 3.1.
+    // Use the game's existing render steps. Its highest sub-native step is shared by both
+    // quality presets. XeSS and DLSS distinguish them when configuring the host upscaler.
     switch (values.nvidia_dlss_quality.GetValue()) {
+    case NvidiaDlssQuality::UltraQuality:
     case NvidiaDlssQuality::Quality:
         return 1260;
     case NvidiaDlssQuality::Balanced:

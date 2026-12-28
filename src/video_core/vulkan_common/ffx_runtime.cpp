@@ -7,6 +7,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "video_core/vulkan_common/ffx_runtime.h"
+#include "video_core/vulkan_common/vendor_module.h"
 
 #ifdef _WIN32
 #include <array>
@@ -54,48 +55,8 @@ bool FilesPresent() {
 
 #ifdef _WIN32
 
-/// AMD signs with more than one name: its other signed files on a Ryzen PC read "Advanced Micro
-/// Devices Inc." (2026-11-09), and an exact "Advanced Micro Devices" would silently drop FSR 4 to
-/// FSR 3.1. The files are SHA-256 pinned as well, so the name only has to be AMD's.
-static bool IsAmdSignerName(std::wstring_view name) {
-    constexpr std::wstring_view Amd = L"Advanced Micro Devices";
-    if (!name.starts_with(Amd)) {
-        return false;
-    }
-    const std::wstring_view rest = name.substr(Amd.size());
-    return rest.empty() || rest == L" Inc." || rest == L", Inc." || rest == L" Inc" ||
-           rest == L", Inc" || rest == L" Incorporated";
-}
-
 bool IsSignedByAmd(const std::filesystem::path& path) {
-    const std::wstring file_path = std::filesystem::absolute(path).wstring();
-    WINTRUST_FILE_INFO file{};
-    file.cbStruct = sizeof(file);
-    file.pcwszFilePath = file_path.c_str();
-    WINTRUST_DATA data{};
-    data.cbStruct = sizeof(data);
-    data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_NONE;
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.pFile = &file;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    bool valid = WinVerifyTrust(nullptr, &action, &data) == ERROR_SUCCESS;
-    if (valid) {
-        CRYPT_PROVIDER_DATA* const provider = WTHelperProvDataFromStateData(data.hWVTStateData);
-        CRYPT_PROVIDER_SGNR* const signer =
-            provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
-        CRYPT_PROVIDER_CERT* const cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
-        wchar_t name[128]{};
-        valid = cert &&
-                CertGetNameStringW(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, name,
-                                   static_cast<DWORD>(std::size(name))) > 1 &&
-                IsAmdSignerName(name);
-    }
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(nullptr, &action, &data);
-    return valid;
+    return VendorModule::Trusted(path, VendorModule::Publisher::Amd);
 }
 
 bool HasSha256(const std::filesystem::path& path, std::string_view sha256) {
@@ -151,10 +112,6 @@ std::weak_ptr<const Loaded> current;
 /// Once every file checks out it isn't hashed again this session; a failed check is retried, so
 /// files downloaded after a game ran are used by the next one.
 bool FilesVerified() {
-    static bool verified = false;
-    if (verified) {
-        return true;
-    }
     const std::filesystem::path folder = Folder();
     for (const File& file : FILES) {
         const std::filesystem::path path = folder / file.name;
@@ -174,7 +131,6 @@ bool FilesVerified() {
             return false;
         }
     }
-    verified = true;
     return true;
 }
 
@@ -185,6 +141,7 @@ std::shared_ptr<const Api> Acquire() {
     if (auto existing = current.lock()) {
         return existing;
     }
+    if (!VendorModule::TrustedPlugins(Folder(), VendorModule::Publisher::Amd)) return nullptr;
     const bool pinned_ok = FilesVerified();
     const bool custom_ok = !pinned_ok && HasCustomFsr4Vk();
     if (!pinned_ok && !custom_ok) {
@@ -193,8 +150,7 @@ std::shared_ptr<const Api> Acquire() {
     // Load the official AMD loader if verified, otherwise load the custom FSR4VK INT8 DLL directly.
     const std::filesystem::path dll_path =
         pinned_ok ? (Folder() / FILES[0].name) : (Folder() / "amd_fidelityfx_upscaler_vk.dll");
-    const std::wstring loader = dll_path.wstring();
-    const HMODULE module = LoadLibraryExW(loader.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    const HMODULE module = VendorModule::Load(dll_path, VendorModule::Publisher::Amd);
     if (!module) {
         LOG_WARNING(Render_Vulkan, "AMD FSR 4: failed to load {} (error {})",
                     Common::FS::PathToUTF8String(dll_path), GetLastError());
@@ -227,13 +183,8 @@ std::shared_ptr<const Api> Acquire() {
     std::shared_ptr<const Loaded> shared{loaded.release(), [](const Loaded* l) {
                                              std::scoped_lock unload_lock{mutex};
                                              FreeLibrary(l->module);
-                                             for (int i = 0; i < 8; ++i) {
-                                                 const HMODULE upscaler = GetModuleHandleW(
-                                                     L"amd_fidelityfx_upscaler_vk.dll");
-                                                 if (!upscaler || !FreeLibrary(upscaler)) {
-                                                     break;
-                                                 }
-                                             }
+                                             // The provider loader and FG may each hold this
+                                             // module. Release only our own reference.
                                              LOG_INFO(Render_Vulkan,
                                                       "AMD FSR 4: FidelityFX runtime unloaded");
                                              delete l;

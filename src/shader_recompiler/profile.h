@@ -86,6 +86,8 @@ struct Profile {
 
     /// OpFClamp is broken and OpFMax + OpFMin should be used instead
     bool has_broken_spirv_clamp{};
+    /// NVIDIA 610-621 drivers can GPU fault on 32-bit OpSAbs; rewrite to x * ((x >> 31) | 1)
+    bool has_broken_spirv_sabs{};
     /// The Position builtin needs to be wrapped in a struct when used as an input
     bool has_broken_spirv_position_input{};
     /// Offset image operands with an unsigned type do not work
@@ -116,8 +118,17 @@ struct Profile {
     bool support_cooperative_hmma{};
     /// Without the above, HMMA runs on 16x16x16 cooperative matrices through shared memory
     bool support_cooperative_hmma_16x16x16{};
-    /// Without either, HMMA runs through shared memory as two 8x16x16 cooperative matrix products
+    /// Without either, HMMA runs on 8x8x8 cooperative matrices through shared memory (Apple GPUs
+    /// through MoltenVK)
+    bool support_cooperative_hmma_8x8x8{};
+    /// Without either, HMMA runs through shared memory as one transposed 8x16x16 cooperative
+    /// matrix product (Intel Xe2)
     bool support_cooperative_hmma_8x16x16{};
+    /// Driver compiler crashes on some chains of 16x16x16 multiply-adds (AMD RDNA3/3.5): load zero
+    /// accumulators from shared memory and keep chains within a single block
+    bool has_broken_cooperative_hmma_chains{};
+    /// Software HMMA stages operands through shared memory instead of subgroup shuffles
+    bool software_hmma_through_shared_memory{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};

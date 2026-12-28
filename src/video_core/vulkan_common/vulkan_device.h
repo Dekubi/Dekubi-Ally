@@ -58,6 +58,7 @@ struct VmaBudget;
 
 // Define all features which may be used by the implementation and require an extension here.
 #define FOR_EACH_VK_FEATURE_EXT(FEATURE)                                                           \
+    FEATURE(AMD, AntiLag, ANTI_LAG, anti_lag)                                                      \
     FEATURE(EXT, BorderColorSwizzle, BORDER_COLOR_SWIZZLE, border_color_swizzle)                   \
     FEATURE(EXT, ColorWriteEnable, COLOR_WRITE_ENABLE, color_write_enable)                         \
     FEATURE(EXT, CustomBorderColor, CUSTOM_BORDER_COLOR, custom_border_color)                      \
@@ -124,6 +125,7 @@ struct VmaBudget;
     EXTENSION(KHR, MAINTENANCE_8, maintenance8)                                                    \
     EXTENSION(NV, DEVICE_DIAGNOSTICS_CONFIG, device_diagnostics_config)                            \
     EXTENSION(NV, GEOMETRY_SHADER_PASSTHROUGH, geometry_shader_passthrough)                        \
+    EXTENSION(NV, LOW_LATENCY_2, low_latency_2)                                                   \
     EXTENSION(NV, VIEWPORT_ARRAY2, viewport_array2)                                                \
     EXTENSION(NV, VIEWPORT_SWIZZLE, viewport_swizzle)                                              \
     EXTENSION(EXT, FILTER_CUBIC, filter_cubic)                                                     \
@@ -597,9 +599,15 @@ FN_MAX_LIMIT_LIST
         return features.features.shaderFloat64;
     }
 
-    /// Returns true if the device supports float16 natively.
+    /// Returns true if the device supports float16 natively for guest shaders.
     bool IsFloat16Supported() const {
         return float16_math;
+    }
+
+    /// Returns true if shaderFloat16 is enabled on the VkDevice (e.g. for cooperative matrices,
+    /// AMD FSR 4, or Lossless Scaling native FP16 shaders even when guest float16 math is disabled).
+    bool IsDeviceFloat16Enabled() const {
+        return features.shader_float16_int8.shaderFloat16;
     }
 
     /// Returns true if the device can run shaders built against the Vulkan memory model.
@@ -867,6 +875,26 @@ FN_MAX_LIMIT_LIST
     /// Returns true if the device supports task and mesh shaders (VK_EXT_mesh_shader).
     bool IsPipelineStatisticsQuerySupported() const {
         return features.features.pipelineStatisticsQuery;
+    }
+
+    bool CanShareWithD3D12() const {
+        return loaded_extensions.contains("VK_KHR_external_memory_win32") &&
+               loaded_extensions.contains("VK_KHR_external_semaphore_win32") &&
+               HasTimelineSemaphore();
+    }
+
+    bool CanRunNeuralRendering() const {
+        return GetVendorID() == 0x10de && IsKhrPushDescriptorSupported() &&
+               loaded_extensions.contains("VK_NVX_binary_import") &&
+               loaded_extensions.contains("VK_NVX_image_view_handle");
+    }
+
+    bool IsAmdAntiLagEnabled() const {
+        return extensions.anti_lag;
+    }
+
+    u32 ReflexMode() const {
+        return extensions.low_latency_2 ? reflex_mode : 0;
     }
 
     /// Whether presents can carry ids and be waited on until shown (the host frame pacer).
@@ -1544,6 +1572,7 @@ private:
     u32 graphics_family{};       ///< Main graphics queue family index.
     u32 present_family{};        ///< Main present queue family index.
     bool graphics_family_sparse_binding{};
+    u32 reflex_mode{};
 
     struct Extensions {
 #define EXTENSION(prefix, macro_name, var_name) bool var_name{};

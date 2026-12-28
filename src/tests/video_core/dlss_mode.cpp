@@ -3,13 +3,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include "common/settings.h"
 #include "video_core/dlss_mode.h"
+#include "video_core/frame_gen/runtime_status.h"
+#include "video_core/renderer_vulkan/title_prewarm.h"
 
 namespace Mode = VideoCommon::DlssMode;
 using Quality = Settings::NvidiaDlssQuality;
 
-TEST_CASE("DLSS settings keep K by default and round-trip saved values", "[dlss_mode]") {
+TEST_CASE("DLSS defaults to Auto and round-trips explicit saved values", "[dlss_mode]") {
     using Preset = Settings::DlssPreset;
-    REQUIRE(Settings::values.nvidia_dlss_preset.GetDefault() == Preset::K);
+    REQUIRE(Settings::values.nvidia_dlss_preset.GetDefault() == Preset::Auto);
     REQUIRE(Settings::values.nvidia_dlss_quality.GetDefault() == Quality::Automatic);
     Settings::Linkage linkage;
     Settings::Setting<Preset> preset{linkage, Preset::K, "preset", Settings::Category::Renderer};
@@ -28,6 +30,57 @@ TEST_CASE("DLSS settings keep K by default and round-trip saved values", "[dlss_
                                        Settings::Category::Renderer};
     quality.LoadString("1");
     REQUIRE(quality.GetValue() == Quality::Native);
+}
+
+TEST_CASE("Ultra Quality preserves existing DLSS settings and requires a matching SDK range",
+          "[dlss_mode]") {
+    REQUIRE(static_cast<u32>(Quality::UltraPerformance) == 5);
+    REQUIRE(static_cast<u32>(Quality::UltraQuality) == 6);
+    constexpr Mode::Extent input{1536, 864};
+    constexpr Mode::Extent output{1920, 1080};
+    REQUIRE(Mode::Preferred(input, output) == Quality::UltraQuality);
+    const auto choice = Mode::Select(Quality::UltraQuality, input, output,
+                                     [](Quality mode) -> std::optional<Mode::Range> {
+                                         if (mode == Quality::Quality)
+                                             return Mode::Range{{1280, 720}, {1600, 900}};
+                                         return std::nullopt;
+                                     });
+    REQUIRE(choice.mode == Quality::Quality);
+    REQUIRE(choice.fallback);
+}
+
+TEST_CASE("Present counters separate accepted frames and drop stale samples", "[frame_gen]") {
+    using namespace VideoCore::FrameGen;
+    using namespace std::chrono_literals;
+    PresentCounter count;
+    const auto start = PresentCounter::Clock::time_point{} + 1s;
+    count.Record(false, start);
+    count.Record(true, start + 100ms);
+    count.Record(true, start + 500ms);
+    count.Record(false, start + 1s);
+    const auto interval = queued_rates.load();
+    count.Record(false, start + 4s);
+    const auto idle = queued_rates.load();
+    count.Reset();
+    REQUIRE(interval.real == 1.0f);
+    REQUIRE(interval.generated == 2.0f);
+    REQUIRE(idle.real == 0.0f);
+    REQUIRE(idle.generated == 0.0f);
+}
+
+TEST_CASE("Extra title prewarming requires a full matching ID and spare heap budget",
+          "[pipeline_cache]") {
+    using Vulkan::ExtraTitlePipelines;
+    constexpr u64 mib = 1ULL << 20;
+    constexpr auto id = "00000000000000aB";
+    REQUIRE(ExtraTitlePipelines(id, 0xab, false, 0, 2048 * mib) == 256);
+    REQUIRE(ExtraTitlePipelines(id, 0xab, true, 0, 2048 * mib) == 64);
+    REQUIRE(ExtraTitlePipelines(id, 0xab, false, 1000 * mib, 2048 * mib) == 24);
+    REQUIRE(ExtraTitlePipelines(id, 0xab, true, 2048 * mib, 1024 * mib) == 0);
+    REQUIRE(ExtraTitlePipelines(id, 0xab, false, 0, 0) == 0);
+    REQUIRE(ExtraTitlePipelines(id, 0xac, false, 0, 2048 * mib) == 0);
+    REQUIRE(ExtraTitlePipelines("ab", 0xab, false, 0, 2048 * mib) == 0);
+    REQUIRE(ExtraTitlePipelines("00000000000000az", 0xa, false, 0, 2048 * mib) == 0);
 }
 
 TEST_CASE("DLSS validates both dimensions and inclusive NGX size bounds", "[dlss_mode]") {

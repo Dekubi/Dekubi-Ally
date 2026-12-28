@@ -14,6 +14,10 @@
 #include "common/common_types.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
+namespace Vulkan::Temporal {
+struct Snapshot;
+}
+
 namespace Vulkan::Streamline {
 
 struct DlssModelEntry {
@@ -67,6 +71,15 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
 
 /// Whether DLSS can run on the attached device.
 [[nodiscard]] bool IsDlssAvailable();
+bool HasVerifiedNeuralModel();
+u32 ReserveQueues(u32 base, const VkQueueFamilyProperties& family, bool features);
+bool HasFrameGeneration();
+bool TagGeneration(vk::CommandBuffer cmd, const Temporal::Snapshot& input, VkExtent2D color,
+                   VkFormat format, u32 buffers, u32 extra);
+void CancelGeneration();
+bool CanPresent();
+void BeginPresent();
+u32 EndPresent(bool queued);
 
 /// Shuts Streamline down; call before the device is destroyed.
 void Stop();

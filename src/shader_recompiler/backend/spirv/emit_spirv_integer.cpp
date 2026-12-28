@@ -90,6 +90,13 @@ Id EmitINeg64(EmitContext& ctx, Id value) {
 }
 
 Id EmitIAbs32(EmitContext& ctx, Id value) {
+    if (ctx.profile.has_broken_spirv_sabs) {
+        // Clean-room workaround for NVIDIA 610-621 GPU fault on 32-bit OpSAbs:
+        // bit-exact x * ((x >> 31) | 1) for all 32-bit signed integers including INT32_MIN.
+        const Id sign_mask{ctx.OpShiftRightArithmetic(ctx.U32[1], value, ctx.Const(31U))};
+        const Id sign_or_one{ctx.OpBitwiseOr(ctx.U32[1], sign_mask, ctx.Const(1U))};
+        return ctx.OpIMul(ctx.U32[1], value, sign_or_one);
+    }
     return ctx.OpSAbs(ctx.U32[1], value);
 }
 

@@ -60,7 +60,7 @@ Result NcaReader::Initialize(VirtualFile base_storage, const NcaCryptoConfigurat
 
     std::array<std::array<u8, NcaCryptoConfiguration::Aes128KeySize>,
                NcaCryptoConfiguration::HeaderEncryptionKeyCount>
-        header_decryption_keys;
+        header_decryption_keys{};
     for (size_t i = 0; i < NcaCryptoConfiguration::HeaderEncryptionKeyCount; i++) {
         crypto_cfg.generate_key(header_decryption_keys[i].data(),
                                 AesXtsStorageForNcaHeader::KeySize,
@@ -68,21 +68,20 @@ Result NcaReader::Initialize(VirtualFile base_storage, const NcaCryptoConfigurat
                                 AesXtsStorageForNcaHeader::KeySize, HeaderKeyTypeValues[i]);
     }
 
-    // Create the header storage.
-    std::array<u8, AesXtsStorageForNcaHeader::IvSize> header_iv = {};
-    work_header_storage = std::make_unique<AesXtsStorageForNcaHeader>(
-        base_storage, header_decryption_keys[0].data(), header_decryption_keys[1].data(),
-        AesXtsStorageForNcaHeader::KeySize, header_iv.data(), AesXtsStorageForNcaHeader::IvSize,
-        NcaHeader::XtsBlockSize);
-
-    // Check that we successfully created the storage.
-    R_UNLESS(work_header_storage != nullptr, ResultAllocationMemoryFailedInNcaReaderA);
-
-    // Read the header.
-    work_header_storage->ReadObject(std::addressof(m_header), 0);
-
-    // Validate the magic.
-    if (const Result magic_result = CheckNcaMagic(m_header.magic); R_FAILED(magic_result)) {
+    // During library discovery a profile may have no header key yet. OpenSSL rejects
+    // identical XTS halves. Do not construct a cipher with that invalid input.
+    Result magic_result = ResultInvalidNcaHeader;
+    if (header_decryption_keys[0] != header_decryption_keys[1]) {
+        std::array<u8, AesXtsStorageForNcaHeader::IvSize> header_iv = {};
+        work_header_storage = std::make_unique<AesXtsStorageForNcaHeader>(
+            base_storage, header_decryption_keys[0].data(), header_decryption_keys[1].data(),
+            AesXtsStorageForNcaHeader::KeySize, header_iv.data(), AesXtsStorageForNcaHeader::IvSize,
+            NcaHeader::XtsBlockSize);
+        R_UNLESS(work_header_storage != nullptr, ResultAllocationMemoryFailedInNcaReaderA);
+        work_header_storage->ReadObject(std::addressof(m_header), 0);
+        magic_result = CheckNcaMagic(m_header.magic);
+    }
+    if (R_FAILED(magic_result)) {
         // Try to use a plaintext header, as a decrypted NCA (DNCA magic) has.
         base_storage->ReadObject(std::addressof(m_header), 0);
         R_UNLESS(m_header.magic == NcaHeader::MagicDecrypted ||

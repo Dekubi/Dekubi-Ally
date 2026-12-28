@@ -4,6 +4,10 @@
 #pragma once
 
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <vector>
 #include "common/bit_field.h"
 #include "common/common_types.h"
@@ -17,6 +21,53 @@ class SyncpointManager;
 } // namespace Service::Nvidia::NvCore
 
 namespace Service::Nvidia::Devices {
+
+/// IocCtrlEventWait's escalated wait: with the application stalled (`stall` returns the lock
+/// that keeps it stalled), until the host value of `id` reaches `value` or emulation shuts down.
+/// Returns whether the value was reached.
+template <class Stall, class Unstall, class IsShuttingDown>
+bool WaitHostStalled(Tegra::Host1x::SyncpointManager& manager, u32 id, u32 value,
+                     IsShuttingDown&& is_shutting_down, Stall&& stall, Unstall&& unstall) {
+    if (is_shutting_down()) {
+        return false;
+    }
+    auto lock = stall();
+    struct Unstaller {
+        Unstall& unstall;
+        ~Unstaller() {
+            unstall();
+        }
+    } unstaller{unstall};
+    if (manager.IsReadyHost(id, value)) {
+        return true;
+    }
+    struct WaitState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reached{};
+    };
+    auto state = std::make_shared<WaitState>();
+    const auto handle = manager.RegisterHostAction(id, value, [state] {
+        {
+            std::scoped_lock lk{state->mutex};
+            state->reached = true;
+        }
+        state->cv.notify_one();
+    });
+    bool reached = false;
+    {
+        std::unique_lock lk{state->mutex};
+        while (!state->reached && !is_shutting_down()) {
+            state->cv.wait_for(lk, std::chrono::milliseconds{10},
+                               [&] { return state->reached; });
+        }
+        reached = state->reached;
+    }
+    if (!reached) {
+        manager.DeregisterHostAction(id, handle);
+    }
+    return reached;
+}
 
 class nvhost_ctrl final : public nvdevice {
 public:

@@ -9,9 +9,28 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/frontend/maxwell/geometry_passthrough.h"
 #include "shader_recompiler/object_pool.h"
 
 namespace {
+TEST_CASE("Geometry passthrough filters cleared skip registers", "[geometry][passthrough]") {
+    using Shader::Maxwell::GeometryPassthroughMask;
+    std::array<u32, 8> skip{};
+    const auto cleared = GeometryPassthroughMask(skip, false);
+    for (size_t i = 0; i < cleared.mask.size(); ++i) {
+        CHECK(cleared.mask[i] == (i >= 28 && i <= 159));
+    }
+    skip[1] = 1;
+    const auto explicit_mask = GeometryPassthroughMask(skip, false);
+    CHECK(explicit_mask.mask.count() == 255);
+    CHECK_FALSE(explicit_mask.mask[32]);
+    const auto lowered = GeometryPassthroughMask(skip, true);
+    CHECK(lowered.mask.count() == 131);
+    CHECK_FALSE(lowered.mask[32]);
+    skip.fill(~u32{0});
+    CHECK(GeometryPassthroughMask(skip, false).mask.none());
+}
+
 using Shader::Ampere::Instruction;
 using Shader::Ampere::LowerToMaxwell;
 constexpr Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};

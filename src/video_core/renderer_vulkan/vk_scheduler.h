@@ -54,8 +54,13 @@ struct QueryCacheParams;
 
 /// The scheduler abstracts command buffer and fence management with an interface that's able to do
 /// OpenGL-like operations on Vulkan command buffers.
+namespace Temporal { class Effects; }
+
 class Scheduler {
 public:
+    // Bound by RendererVulkan for its lifetime. Accessed on the recording thread only.
+    Temporal::Effects* temporal_effects{};
+    bool intel_present_unavailable{};
     explicit Scheduler(const Device& device, StateTracker& state_tracker);
     ~Scheduler();
 
@@ -245,6 +250,10 @@ public:
         }
         DispatchWork();
         (void)chunk->Record(command);
+    }
+
+    [[nodiscard]] bool IsBetweenRenderPasses() const noexcept {
+        return !state.renderpass && !deferred_clear.framebuffer;
     }
 
     /// Whether a command was recorded since the last Flush or Finish (EXP61: a flush with nothing

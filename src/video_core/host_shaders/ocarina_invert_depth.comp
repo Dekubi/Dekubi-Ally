@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: Copyright 2026 Dekubi Ally Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scene_depth;
+layout(binding = 1, r32f) uniform writeonly image2D inverted_depth;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, imageSize(inverted_depth)))) {
+        return;
+    }
+    float depth = texelFetch(scene_depth, pixel, 0).r;
+    imageStore(inverted_depth, pixel, vec4(1.0 - depth));
+}

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "audio_core/common/common.h"
+#include "audio_core/sink/output_underrun.h"
 #include "common/bounded_threadsafe_queue.h"
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
@@ -49,6 +50,7 @@ struct SinkBuffer {
     u64 frames_played;
     u64 tag;
     bool consumed;
+    u32 frames_stored{};
 };
 
 /**
@@ -100,6 +102,9 @@ public:
 
     virtual bool TryAppendOutputBlock(SinkBuffer& buffer, std::span<s16> samples);
 
+    /// Bound queued sysmix blocks; discard sinks use one to preserve the timer cadence.
+    virtual u32 SysmixQueueLimit() const;
+
     /**
      * Check if the stream is paused.
      *
@@ -142,7 +147,7 @@ public:
      * @return The current system volume.
      */
     f32 GetSystemVolume() const {
-        return system_volume;
+        return system_volume.load(std::memory_order_relaxed);
     }
 
     /**
@@ -151,7 +156,7 @@ public:
      * @return The current device volume.
      */
     f32 GetDeviceVolume() const {
-        return device_volume;
+        return device_volume.load(std::memory_order_relaxed);
     }
 
     /**
@@ -160,7 +165,7 @@ public:
      * @param volume_ - The new system volume.
      */
     void SetSystemVolume(f32 volume_) {
-        system_volume = volume_;
+        system_volume.store(volume_, std::memory_order_relaxed);
     }
 
     /**
@@ -169,7 +174,7 @@ public:
      * @param volume_ - The new device volume.
      */
     void SetDeviceVolume(f32 volume_) {
-        device_volume = volume_;
+        device_volume.store(volume_, std::memory_order_relaxed);
     }
 
     /**
@@ -259,13 +264,15 @@ public:
     /**
      * Waits for free space in the sample ring buffer
      */
-    void WaitFreeSpace(std::stop_token stop_token);
+    void WaitFreeSpace(std::stop_token stop_token, bool pace_bursts = false);
 
 protected:
     /**
      * Unblocks the ADSP if the stream is paused.
      */
     void SignalPause();
+
+    virtual void WaitingForSpace() {}
 
 protected:
     /// Core system
@@ -283,8 +290,12 @@ protected:
     std::string name{};
 
 private:
+    u32 PlaybackQueueLimit(u32 minimum_blocks, u32 extra_blocks) const;
+
+    /// Samples the ring below holds, across all channels
+    static constexpr std::size_t SampleRingCapacity = 0x10000;
     /// Ring buffer of the samples waiting to be played or consumed
-    Common::RingBuffer<s16, 0x10000> samples_buffer;
+    Common::RingBuffer<s16, SampleRingCapacity> samples_buffer;
     bool input_preview{};
     std::atomic<float> input_preview_gain{1.0f};
     std::atomic<u32> input_peak{};
@@ -292,14 +303,29 @@ private:
     Common::SPSCQueue<SinkBuffer, 0x10000> queue;
     /// The currently-playing audio buffer
     SinkBuffer playing_buffer{};
-    /// The last played (or received) frame of audio, used when the callback underruns
+    /// The last received frame of audio in AudioIn
     std::array<s16, MaxChannels> last_frame{};
+    /// 30 ms reflected-tail underrun concealment and crossfade recovery for Out/Render
+    OutputUnderrun output_underrun;
+    std::atomic<bool> reset_output_history{};
+    std::atomic<bool> output_muted{};
     /// EDEN_NX2_AUDIO_LEVEL meter state.
     s32 level_peak{};
     u64 level_frames{};
+    u64 level_rendered_frames{};
+    u64 level_callbacks{};
+    u64 level_underrun_callbacks{};
+    u64 level_max_missing_frames{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
-    /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
+    /// Largest host callback in frames: recent for renderer, lifetime for sysmix
+    std::atomic<u64> largest_request_frames{};
+    std::chrono::steady_clock::time_point next_render{};
+    /// Renderer request history, owned by the host callback
+    u64 request_window_max{};
+    u64 request_previous_max{};
+    u32 request_window_callbacks{};
+    /// Nominal number of queued buffers before adapting to the host
     u32 max_queue_size{};
     /// Locks access to sample count tracking info
     std::mutex sample_count_lock;
@@ -310,9 +336,9 @@ private:
     /// The time the two above tracking variables were last written to
     std::chrono::nanoseconds last_sample_count_update_time{};
     /// Set by the audio render/in/out system which uses this stream
-    f32 system_volume{1.0f};
+    std::atomic<f32> system_volume{1.0f};
     /// Set via IAudioDevice service calls
-    f32 device_volume{1.0f};
+    std::atomic<f32> device_volume{1.0f};
     /// Signalled when ring buffer entries are consumed
     std::condition_variable_any release_cv;
     std::mutex release_mutex;

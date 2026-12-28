@@ -30,6 +30,7 @@
 #include "shader_recompiler/ir_opt/dominance.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
+#include "shader_recompiler/typeless_read_format.h"
 
 namespace Shader::Optimization {
 namespace {
@@ -575,14 +576,61 @@ static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
 
 
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
+
+// One search for a handle: from an outermost TrackCached call, through the TrackCached calls the
+// Or32, shift-by-immediate and And32 cases make for their operands.
+struct TrackSearch {
+    std::vector<const IR::Inst*> resolving; // the keys being tracked, outermost first
+    std::vector<const IR::Inst*> cached;    // the keys this search added to the cache
+    bool cut{};                             // the search came back to a key it was resolving,
+                                            // or nested past MaxTrackDepth
+};
+
+constexpr size_t MaxTrackDepth = 64;
+thread_local TrackSearch* g_track_search{};
+
 static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
-    if (const IR::Inst* key = v.TryInstRecursive()) {
-        if (auto it = env.track_cache.find(key); it != env.track_cache.end()) return it->second;
-        auto found = Track(v, env, host_info, block);
-        if (found) env.track_cache.emplace(key, *found);
+    const IR::Inst* const key{v.TryInstRecursive()};
+    if (!key) {
+        return Track(v, env, host_info, block);
+    }
+    if (auto it = env.track_cache.find(key); it != env.track_cache.end()) {
+        return it->second;
+    }
+    if (g_track_search) {
+        TrackSearch& search{*g_track_search};
+        if (search.cut || search.resolving.size() >= MaxTrackDepth ||
+            std::ranges::find(search.resolving, key) != search.resolving.end()) {
+            search.cut = true;
+            return std::nullopt;
+        }
+        search.resolving.push_back(key);
+        const std::optional found{Track(v, env, host_info, block)};
+        search.resolving.pop_back();
+        if (search.cut) {
+            return std::nullopt;
+        }
+        env.track_cache.emplace(key, found);
+        search.cached.push_back(key);
         return found;
     }
-    return Track(v, env, host_info, block);
+    TrackSearch search;
+    search.resolving.push_back(key);
+    g_track_search = &search;
+    struct EndSearch {
+        ~EndSearch() {
+            g_track_search = nullptr;
+        }
+    } const end_search;
+    const std::optional found{Track(v, env, host_info, block)};
+    if (search.cut) {
+        for (const IR::Inst* const inner : search.cached) {
+            env.track_cache.erase(inner);
+        }
+        return std::nullopt;
+    }
+    env.track_cache.emplace(key, found);
+    return found;
 }
 
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
@@ -702,6 +750,7 @@ bool IsUndefined(IR::Opcode opcode) {
 thread_local std::unordered_map<const IR::Inst*, u32> g_handle_slots;
 thread_local u32 g_handle_slot_count{};
 thread_local int g_handle_depth{};
+thread_local bool g_handle_too_deep{};
 
 // A handle read from a table at an index each invocation reads for itself (a light index from a
 // per-pixel light list, say) has no single value for a draw. With g_handle_index_allowed, the
@@ -721,11 +770,19 @@ thread_local int g_handle_scaled{};
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
 
+constexpr int MaxHandleDepth = 256;
+
 bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& budget,
                         const IR::Block* block) {
     using Op = HandleOp;
     if (value.IsImmediate()) {
         return BuildHandleNode(value, code, budget, block);
+    }
+    if (g_handle_depth >= MaxHandleDepth) {
+        g_handle_failure = value.InstRecursive()->GetOpcode();
+        g_handle_too_deep = true;
+        budget = -1;
+        return false;
     }
     const bool outermost = g_handle_depth++ == 0;
     if (outermost) {
@@ -1298,7 +1355,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             std::vector<u32> code;
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
-            bool built{g_handle_programs && BuildHandleProgram(inst.Arg(0), code, budget, block)};
+            g_handle_too_deep = false;
+            bool built{g_handle_programs && BuildHandleProgram(inst.Arg(0), code, budget, block) &&
+                       !g_handle_too_deep};
             IR::Value index{};
             // Only sampled textures: an array of storage images would have every element taken
             // as written.
@@ -1311,7 +1370,8 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 budget = 4096;
                 g_handle_index = IR::Value{};
                 g_handle_index_allowed = true;
-                built = BuildHandleProgram(inst.Arg(0), code, budget, block);
+                g_handle_too_deep = false;
+                built = BuildHandleProgram(inst.Arg(0), code, budget, block) && !g_handle_too_deep;
                 g_handle_index_allowed = false;
                 index = built ? g_handle_index : IR::Value{};
                 g_handle_index = IR::Value{};
@@ -1824,6 +1884,20 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
             const bool is_integer{flags.image_byte_address != 0 ||
                                   is_texture_pixel_format_integer(cbuf)};
+            std::optional<TexturePixelFormat> read_format;
+            if (host_info.needs_typeless_read_formats &&
+                inst->GetOpcode() == IR::Opcode::ImageRead &&
+                flags.image_format == ImageFormat::Typeless && flags.type != TextureType::Buffer &&
+                cbuf.handle_program == ~0U) {
+                const TexturePixelFormat bound{ReadTexturePixelFormatCached(env, cbuf)};
+                read_format =
+                    TypelessReadFormat(bound, host_info.support_storage_image_extended_formats);
+                if (!read_format) {
+                    LOG_WARNING(Shader, "Typeless image read of a {} image: no storage format "
+                                        "to declare on this host",
+                                bound);
+                }
+            }
             if (flags.type == TextureType::Buffer) {
                 index = descriptors.Add(ImageBufferDescriptor{
                     .format = flags.image_format,
@@ -1837,7 +1911,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .handle_program = cbuf.handle_program,
                 });
             } else {
-                index = descriptors.Add(ImageDescriptor{
+                ImageDescriptor img_desc{
                     .type = flags.type,
                     .format = flags.image_format,
                     .is_written = is_written,
@@ -1849,7 +1923,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .size_shift = size_shift,
                     .is_byte_addressed = flags.image_byte_address != 0,
                     .handle_program = cbuf.handle_program,
-                });
+                };
+                img_desc.SetReadFormat(read_format);
+                index = descriptors.Add(img_desc);
             }
             break;
         }

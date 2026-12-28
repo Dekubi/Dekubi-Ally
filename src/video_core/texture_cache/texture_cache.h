@@ -40,6 +40,7 @@
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_fastdraw_count.h"
 #include "video_core/small_card.h"
+#include "video_core/texture_cache/eviction_age.h"
 #include "video_core/texture_cache/host_memory_limit.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/conversion.h"
@@ -187,7 +188,8 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory) {
             const char* value = std::getenv("EDEN_NX2_TC_MIN_AGE");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
-        ticks_to_destroy = (std::max)(ticks_to_destroy, min_age);
+        ticks_to_destroy = EvictionAge(ticks_to_destroy, min_age, total_used_memory,
+                                       critical_memory, out_of_memory || budget_pressure);
         num_iterations = aggressive_mode ? 40 : (high_priority_mode ? 20 : 10);
         // FRITCHII_TC_COLLECT_OVER (live, default 0): past the critical memory, 40 deletes a
         // frame is not enough where the game makes more images than that. Breaking pots in
@@ -240,9 +242,23 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory) {
     const bool covered_on = VideoCore::Nx2Debug::SwitchValue(
                                 VideoCore::Nx2Debug::g_covered_retire,
                                 "FRITCHII_COVERED_RETIRE") > 0;
+    // Below the expected memory nothing is urgent: spend at most EDEN_NX2_TC_GC_BUDGET_US
+    // (default 300 us) per frame there; under pressure, no limit (Selevet).
+    static const s64 gc_budget_ns = [] {
+        const char* value = std::getenv("EDEN_NX2_TC_GC_BUDGET_US");
+        return (value != nullptr ? std::strtoll(value, nullptr, 10) : 300LL) * 1000LL;
+    }();
+    const auto gc_start = std::chrono::steady_clock::now();
     const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode,
-                          &CanEvict, skip_kept, out_of_memory, covered_on](ImageId image_id) {
+                          &CanEvict, skip_kept, out_of_memory, covered_on,
+                          gc_start](ImageId image_id) {
         if (num_iterations == 0) {
+            return true;
+        }
+        if (!high_priority_mode && gc_budget_ns > 0 &&
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - gc_start)
+                    .count() >= gc_budget_ns) {
             return true;
         }
         auto& image = slot_images[image_id];
@@ -5405,14 +5421,17 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
 
     if (True(image.flags & ImageFlagBits::SparseLayers)) {
         RefreshSparseLayers(image);
+        image.alias_load_tick = modification_tick;
         return;
     }
     if (True(image.flags & ImageFlagBits::SparseTiles)) {
         RefreshSparseTiles(image);
+        image.alias_load_tick = modification_tick;
         return;
     }
     if (!image.dirty_layers.empty() && UploadWrittenLayers(image)) {
         runtime.InsertUploadMemoryBarrier();
+        image.alias_load_tick = modification_tick;
         return;
     }
     image.dirty_layers.clear();
@@ -5448,12 +5467,14 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                 nx2_content_index[ContentKey{ContentShape(image.info), last_hash_lo,
                                              last_hash_hi}] = image_id;
             }
+            image.alias_load_tick = modification_tick;
             return;
         }
     }
 
     if (True(image.flags & ImageFlagBits::AsynchronousDecode)) {
         QueueAsyncDecode(image, image_id);
+        image.alias_load_tick = modification_tick;
         return;
     }
 
@@ -5468,6 +5489,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         False(image.flags & ImageFlagBits::GpuModified)) {
 
         QueueAsyncUnswizzle(image, image_id);
+        image.alias_load_tick = modification_tick;
         return;
     }
     ++images_uploaded;
@@ -5494,6 +5516,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         UploadImageContents(image, staging);
         runtime.InsertUploadMemoryBarrier();
     }
+    image.alias_load_tick = modification_tick;
     // EXP76 & 2: the bytes just uploaded, hashed after the upload read them. A CPU write since
     // the image was tracked marked it CpuModified again: then no hash (the next refresh uploads).
     if (hashable && False(image.flags & ImageFlagBits::CpuModified)) {
@@ -6941,7 +6964,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             join_copies_to_do.emplace_back(JoinCopy{false, overlap_id});
             return;
         }
-        constexpr auto options = RelaxedOptions::Size | RelaxedOptions::Format;
+        const auto options = AliasOptions(new_info, overlap.info);
         const ImageBase new_image_base(new_info, gpu_addr, cpu_addr);
         if (IsSubresource(new_info, overlap, gpu_addr, options, broken_views, native_bgr)) {
             join_left_aliased_ids.push_back(overlap_id);
@@ -7426,7 +7449,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
                 continue;
             }
             // The extent AddImageAlias gives the copy: the smaller of the two at the base found.
-            constexpr auto options = RelaxedOptions::Size | RelaxedOptions::Format;
+            const auto options = AliasOptions(image_info, overlap.info);
             if (std::ranges::find(join_left_aliased_ids, copy.id) != join_left_aliased_ids.end()) {
                 const std::optional<SubresourceBase> base =
                     FindSubresource(image_info, overlap, new_image.gpu_addr, options, false, true);
@@ -7619,7 +7642,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             if (!overlap.IsSafeGpuCopy()) {
                 continue;
             }
-            if (overlap.info.num_samples != new_image.info.num_samples) {
+            if (overlap.info.num_samples != new_image.info.num_samples &&
+                (True(overlap.flags & ImageFlagBits::CpuModified) ||
+                 False(AliasOptions(overlap.info, new_image.info) & RelaxedOptions::Samples))) {
                 continue;
             }
             const auto alias_pointer = join_alias_indices.find(copy_object.id);
@@ -9426,6 +9451,12 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
         if (image.modification_tick < aliased_image.modification_tick) {
+            // An upload that replaced this render takes precedence over the old target.
+            if (image.info.num_samples != aliased_image.info.num_samples &&
+                True(aliased_image.flags & ImageFlagBits::CpuModified) &&
+                image.alias_load_tick >= aliased_image.modification_tick) {
+                continue;
+            }
             most_recent_tick = (std::max)(most_recent_tick, aliased_image.modification_tick);
             aliased_images.push_back(&aliased);
             any_rescaled |= True(aliased_image.flags & ImageFlagBits::Rescaled);
@@ -9598,6 +9629,9 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
     const auto dst_format_type = GetFormatType(dst.info.format);
     const auto src_format_type = GetFormatType(src.info.format);
     if (src_format_type == dst_format_type) {
+        if (src.info.num_samples != dst.info.num_samples) {
+            return runtime.CopyImageMSAA(dst, src, copies);
+        }
         if constexpr (HAS_EMULATED_COPIES) {
             if (!runtime.CanImageBeCopied(dst, src)) {
                 return runtime.EmulateCopyImage(dst, src, copies);

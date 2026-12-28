@@ -19,4 +19,16 @@ void EmitWorkgroupMemoryBarrier(EmitContext& ctx) {
 void EmitDeviceMemoryBarrier(EmitContext& ctx) {
     ctx.Add("memoryBarrier();");
 }
+
+void EmitWarpSharedMemoryBarrier(EmitContext& ctx) {
+    ctx.Add("groupMemoryBarrier();");
+}
+
+void EmitBarrierVoteInit(EmitContext&) {}
+
+void EmitBarrierVote(EmitContext&) {}
+
+void EmitVotedBarrier(EmitContext& ctx) {
+    EmitWorkgroupMemoryBarrier(ctx);
+}
 } // namespace Shader::Backend::GLSL

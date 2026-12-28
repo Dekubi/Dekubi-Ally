@@ -48,6 +48,7 @@
 #include "video_core/renderer_vulkan/vk_ocarina_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_fsr4_upscaler.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
+#include "video_core/renderer_vulkan/present/temporal_effects.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/surface.h"
@@ -1904,6 +1905,13 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
             : 1000.0f / 30.0f;
     const bool reset = !fsr3_last_evaluation || frame_time_ms > 250.0f;
     fsr3_last_evaluation = now;
+    if (auto* effects = scheduler.temporal_effects) {
+        effects->Capture({depth.DepthView(), motion_vectors.Handle(Shader::TextureType::Color2D),
+                          {render_size[0], render_size[1]},
+                          {motion_scale[0] * static_cast<float>(render_size[0]),
+                           motion_scale[1] * static_cast<float>(render_size[1])},
+                          jitter, 0.8726646f, true, reset});
+    }
 #ifdef EGLANTINE_STREAMLINE
     if (UpscaleWithDlss(dst_framebuffer, input_color, motion_vectors, depth, render_size, jitter,
                         motion_scale, reset)) {
@@ -1976,6 +1984,11 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
 
 void TextureCacheRuntime::DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view,
                                              VkImage output, VkSampler sampler) {
+    if (auto* effects = scheduler.temporal_effects) {
+        const auto enhanced = effects->Enhance({view, output}, dst_framebuffer->RenderArea());
+        view = enhanced.view;
+        output = enhanced.image;
+    }
     // Draw the result into the DLSS output, which keeps its own format; the blit leaves the
     // upscaler's output image in SHADER_READ_ONLY_OPTIMAL, so return it to GENERAL for the next
     // frame.
@@ -2731,6 +2744,9 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
 
 void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                                         std::span<const VideoCommon::ImageCopy> copies) {
+    if (ENABLE_MSAA_RESOLVE_CONSUME) {
+        InvalidateResolveShadow(dst.Handle());
+    }
     const bool msaa_to_non_msaa = src.info.num_samples > 1 && dst.info.num_samples == 1;
     const u32 num_samples = msaa_to_non_msaa ? src.info.num_samples : dst.info.num_samples;
     if (ENABLE_MSAA_RESOLVE_CONSUME && msaa_to_non_msaa && copies.size() == 1 &&
@@ -4142,13 +4158,13 @@ void Image::UploadMemory(const StagingBufferRef& map, std::span<const BufferImag
 }
 
 void Image::ClearToZero(bool current) {
-    // As UploadMemory: the upload it stands in for leaves no resolve shadow behind.
-    if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
-        runtime->InvalidateResolveShadow(Handle());
-    }
     scheduler->RequestOutsideRenderPassOperationContext();
     // current: the image in use (the scaled one when rescaled), for FRITCHII_STALE_ZERO.
     const VkImage vk_image = current ? Handle() : *original_image;
+    // As UploadMemory: the upload it stands in for leaves no resolve shadow behind.
+    if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
+        runtime->InvalidateResolveShadow(vk_image);
+    }
     const VkImageAspectFlags vk_aspect_mask = aspect_mask;
     const bool was_initialized = std::exchange(initialized, true);
     scheduler->Record([vk_image, vk_aspect_mask, was_initialized](vk::CommandBuffer cmdbuf) {

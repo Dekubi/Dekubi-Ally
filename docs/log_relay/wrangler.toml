@@ -1,0 +1,19 @@
+# Cloudflare Worker config for the Dekubi log relay. The webhook is NOT here: it is the
+# DISCORD_WEBHOOK secret, set with `npx wrangler secret put DISCORD_WEBHOOK`.
+name = "dekubi-logs"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# 3.0.1 website feed + private per-game error digest (worker.js). Public: GET /api/reports (key
+# "reports" only). Private: diag:<TITLEID>, ip:<hash> (expire after a day).
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "f263980e7de34abf9ccf211f74c72ac0"
+
+# Every game seen in shared logs / website reports (whitelisted fields only, see schema.sql).
+# Public: GET /api/games, GET /api/reports[?game=<id>]; POST /api/reports from the website.
+[[d1_databases]]
+binding = "DB"
+database_name = "dekubi-games"
+database_id = "ca9bbd21-23c6-456b-a3cf-fce1f12455fb"

@@ -16,6 +16,7 @@
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/post_order.h"
+#include "shader_recompiler/frontend/maxwell/geometry_passthrough.h"
 #include "shader_recompiler/frontend/maxwell/structured_control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate/translate.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
@@ -420,24 +421,11 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         program.invocations = sph.common2.threads_per_input_primitive;
         program.is_geometry_passthrough = sph.common0.geometry_passthrough != 0;
         if (program.is_geometry_passthrough) {
-            const auto& mask{env.GpPassthroughMask()};
-            for (size_t i = 0; i < mask.size() * 32; ++i) {
-                program.info.passthrough.mask[i] = ((mask[i / 32] >> (i % 32)) & 1) == 0;
-            }
-
-            if (!normalized_host_info.support_geometry_shader_passthrough) {
-                if (normalized_host_info.trim_lowered_geometry_passthrough) {
-                    // Ported fix: the lowered shader copies only
-                    // Position and the generics; the mask's other bits (InstanceId, VertexId,
-                    // FrontFace...) would declare stage inputs a geometry shader can't have.
-                    // AMD's Windows driver closed the emulator compiling such a shader.
-                    for (size_t i = 0; i < program.info.passthrough.mask.size(); ++i) {
-                        if (i < static_cast<size_t>(IR::Attribute::PositionX) ||
-                            i > static_cast<size_t>(IR::Attribute::Generic31W)) {
-                            program.info.passthrough.mask[i] = false;
-                        }
-                    }
-                }
+            const bool lower = !normalized_host_info.support_geometry_shader_passthrough;
+            program.info.passthrough = GeometryPassthroughMask(
+                env.GpPassthroughMask(),
+                lower && normalized_host_info.trim_lowered_geometry_passthrough);
+            if (lower) {
                 program.output_vertices = GetOutputTopologyVertices(program.output_topology);
                 LowerGeometryPassthrough(program, normalized_host_info);
             }
@@ -492,9 +480,6 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     if (!normalized_host_info.support_int64) {
         Optimization::LowerInt64ToInt32(program);
     }
-    if (!normalized_host_info.support_conditional_barrier) {
-        Optimization::ConditionalBarrierPass(program);
-    }
     lower_scope.reset();
     // Each pass, timed when the translation profile is on.
     const auto pass = [](Step step, auto&& run) {
@@ -504,6 +489,10 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     pass(Step::SsaRewrite, [&] { Optimization::SsaRewritePass(program); });
 
     pass(Step::ConstantPropagation, [&] { Optimization::ConstantPropagationPass(env, program); });
+    if (!normalized_host_info.support_conditional_barrier) {
+        Optimization::ConditionalBarrierPass(program,
+                                             normalized_host_info.max_compute_shared_memory_size);
+    }
 
     pass(Step::Position, [&] { Optimization::PositionPass(env, program); });
     pass(Step::BlitConstants, [&] { Optimization::BlitConstantsPass(env, program); });
@@ -520,6 +509,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     }
     pass(Step::DeadCodeElimination, [&] {
         Optimization::DeadCodeEliminationPass(program);
+        // After dead code elimination, so loads it removes get no barrier
+        Optimization::WarpSharedOrderPass(program);
         TightenOutputVertices(program);
     });
     if (Settings::values.renderer_debug) {

@@ -43,6 +43,7 @@
 #include "video_core/memory_stage_link.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/vulkan_common/push_descriptor_policy.h"
 #include "video_core/small_card.h"
 #include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
@@ -721,6 +722,18 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         // thread).
         VideoCommon::OneFollower::NoteAmdProprietaryDriver(
             properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+#ifdef _WIN32
+        // Selevet: AMD's proprietary Windows driver can crash compiling Switch 2 pipelines
+        // concurrently (RDNA1/2). EDEN_NX2_AMD_PARALLEL_PIPELINES=1 keeps parallel workers.
+        if (Settings::CurrentProgramIsSwitch2()) {
+            const char* parallel = std::getenv("EDEN_NX2_AMD_PARALLEL_PIPELINES");
+            has_broken_parallel_compiling = parallel == nullptr || parallel[0] != '1';
+            if (has_broken_parallel_compiling) {
+                LOG_WARNING(Render_Vulkan,
+                            "AMD proprietary driver: serializing Switch 2 pipeline compilation");
+            }
+        }
+#endif
     }
 
     const bool is_nvidia = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
@@ -864,6 +877,23 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 #endif
     }
 
+    if (extensions.push_descriptor &&
+        ShouldDisablePushDescriptors(driver_id, properties.properties.driverVersion)) {
+        if (driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Qualcomm 512.676.53 to avoid heap corruption");
+        } else if (driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {
+            LOG_WARNING(
+                Render_Vulkan,
+                "Disabling push descriptors on Mesa ANV to avoid severe performance loss (#3618)");
+        } else {
+            LOG_WARNING(Render_Vulkan, "Disabling push descriptors on this driver");
+        }
+        RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    }
+
+    const bool host_float16 = features.shader_float16_int8.shaderFloat16;
     if (is_nvidia) {
         const auto arch = GetNvidiaArch();
         if (arch >= NvidiaArchitecture::Arch_AmpereOrNewer) {
@@ -1071,8 +1101,14 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     }
 
     // AMD FSR 4 runs AMD's own shaders inside AMD's runtime, which need float16 on the device.
-    // Guest shaders still follow float16_math, so the AMD float16 workaround above stays in force.
+    // Guest shaders still follow float16_math, so the AMD/Ampere float16 workarounds stay in force.
     if (device_float16 && WantsAmdFsr4(driver_id)) {
+        features.shader_float16_int8.shaderFloat16 = VK_TRUE;
+    }
+    // Native Lossless Scaling Frame Gen shaders use FP16 SPIR-V modules; keep guest float16_math
+    // disabled while enabling device shaderFloat16 when supported by the host GPU.
+    if (host_float16 &&
+        Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::Lsfg) {
         features.shader_float16_int8.shaderFloat16 = VK_TRUE;
     }
     // FRITCHII_QUEUE_PRIORITY (boot, default 0; helper BN, 2026-11-16, docs/fritchii/switches.md):
@@ -1957,6 +1993,39 @@ bool Device::GetSuitability(bool requires_swapchain) {
     FOR_EACH_VK_FEATURE_EXT(FEATURE_EXTENSION);
     FOR_EACH_VK_EXTENSION(EXTENSION);
 
+    // Anti-Lag 2 can delay the calling thread. Keep the existing pacer and device feature
+    // chain unchanged unless explicitly requested on an AMD GPU.
+    const char* const anti_lag = std::getenv("DEKUBI_ANTILAG2");
+    if (!anti_lag || anti_lag[0] != '1' || anti_lag[1] != '\0' ||
+        properties.properties.vendorID != 0x1002) {
+        RemoveExtension(extensions.anti_lag, VK_AMD_ANTI_LAG_EXTENSION_NAME);
+    } else if (!extensions.anti_lag) {
+        LOG_INFO(Render_Vulkan, "AMD Anti-Lag 2 unavailable on this device");
+    }
+    if (const char* const mode = std::getenv("DEKUBI_REFLEX");
+        mode && (*mode == '1' || *mode == '2') && mode[1] == '\0' &&
+        properties.properties.vendorID == 0x10de) {
+        reflex_mode = static_cast<u32>(*mode - '0');
+    }
+#ifdef _WIN32
+    if (const char* fg = std::getenv("DEKUBI_NATIVE_FG");
+        fg && *fg == '1' && fg[1] == '\0' && instance_version >= VK_API_VERSION_1_2 &&
+        supported_extensions.contains("VK_KHR_external_memory_win32") &&
+        supported_extensions.contains("VK_KHR_external_semaphore_win32")) {
+        loaded_extensions.insert("VK_KHR_external_memory_win32");
+        loaded_extensions.insert("VK_KHR_external_semaphore_win32");
+    }
+#endif
+    if (const char* nr = std::getenv("DEKUBI_DLSS_NR");
+        nr && *nr == '1' && nr[1] == '\0' && properties.properties.vendorID == 0x10de) {
+        for (const auto* ext : {"VK_NVX_binary_import", "VK_NVX_image_view_handle"}) {
+            if (supported_extensions.contains(ext)) loaded_extensions.insert(ext);
+        }
+    }
+    if (!reflex_mode) {
+        RemoveExtension(extensions.low_latency_2, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    }
+
     // Graphics pipelines linked from per-stage libraries (vk_pipeline_library): the Shader
     // libraries setting turns them on for NVIDIA GPUs and AMD's Mesa driver (Intel and others are
     // untested), EDEN_NX2_GPL=1 for any GPU, EDEN_NX2_GPL=0 turns them off. Not on AMD's Windows
@@ -2023,11 +2092,14 @@ bool Device::GetSuitability(bool requires_swapchain) {
         loaded_extensions.erase(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         loaded_extensions.insert(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME);
         extensions.robustness_2 = true;
+        extensions.robustness2 = true;
     } else if (supported_extensions.contains(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
         loaded_extensions.insert(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         extensions.robustness_2 = true;
+        extensions.robustness2 = true;
     } else {
         extensions.robustness_2 = false;
+        extensions.robustness2 = false;
     }
 
 #ifdef EGLANTINE_STREAMLINE
@@ -2379,6 +2451,10 @@ bool Device::GetSuitability(bool requires_swapchain) {
 }
 
 void Device::RemoveUnsuitableExtensions() {
+    extensions.anti_lag = extensions.anti_lag && features.anti_lag.antiLag;
+    RemoveExtensionFeatureIfUnsuitable(extensions.anti_lag, features.anti_lag,
+                                       VK_AMD_ANTI_LAG_EXTENSION_NAME);
+
     // VK_KHR_present_id, VK_KHR_present_wait (the host frame pacer, vk_host_pacer.h)
     extensions.present_id = extensions.present_id && features.present_id.presentId;
     extensions.present_wait =
@@ -2387,6 +2463,12 @@ void Device::RemoveUnsuitableExtensions() {
                                        VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
     RemoveExtensionFeatureIfUnsuitable(extensions.present_id, features.present_id,
                                        VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    // Only use the same ID stream as the host frame pacer, including with generated frames.
+    if (reflex_mode && (!extensions.low_latency_2 || !IsKhrPresentWaitSupported() ||
+                        !HasTimelineSemaphore())) {
+        RemoveExtension(extensions.low_latency_2, VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+        LOG_INFO(Render_Vulkan, "Reflex unavailable (requires low_latency2, present wait and timeline)");
+    }
 
     // VK_EXT_color_write_enable
     extensions.color_write_enable = features.color_write_enable.colorWriteEnable;
@@ -3383,7 +3465,8 @@ bool Device::PrefersDescriptorSets() const {
 
 std::vector<VkDeviceQueueCreateInfo> Device::GetDeviceQueueCreateInfos() const {
     static constexpr float QUEUE_PRIORITY = 1.0f;
-    static constexpr std::array<float, 2> QUEUE_PRIORITIES{1.0f, 1.0f};
+    static constexpr std::array<float, 8> QUEUE_PRIORITIES{
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 
     ::Common::unordered_set<u32> unique_queue_families{graphics_family, present_family};
     std::vector<VkDeviceQueueCreateInfo> queue_cis;
@@ -3404,6 +3487,15 @@ std::vector<VkDeviceQueueCreateInfo> Device::GetDeviceQueueCreateInfos() const {
             ci.queueCount = 2;
             ci.pQueuePriorities = QUEUE_PRIORITIES.data();
         }
+#ifdef EGLANTINE_STREAMLINE
+        if (queue_family == graphics_family && streamline_extensions) {
+            ci.queueCount = Streamline::ReserveQueues(
+                ci.queueCount, physical.GetQueueFamilyProperties()[graphics_family],
+                features.buffer_device_address.bufferDeviceAddress &&
+                    features.timeline_semaphore.timelineSemaphore && features.synchronization2.synchronization2);
+            ci.pQueuePriorities = QUEUE_PRIORITIES.data();
+        }
+#endif
     }
     if (const std::optional<u32> family = LinkHogFamily()) {
         queue_cis.push_back(VkDeviceQueueCreateInfo{

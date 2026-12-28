@@ -28,12 +28,20 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <thread>
 
 #include "common/common_types.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/one_follower.h"
 
 namespace VideoCommon::OneFollower::Stats {
+
+/// A mutex can have an empty owner between changing its lock state and publishing the
+/// owner's thread ID. The optional E2 thread also has an empty ID when it is disabled.
+[[nodiscard]] inline bool IsEngineLockHolder(std::thread::id holder, std::thread::id engine,
+                                            std::thread::id helper) noexcept {
+    return holder != std::thread::id{} && (holder == engine || holder == helper);
+}
 
 /// The draw kinds counted: UnlendKind's eight bits, then a draw without a kind bit.
 inline constexpr size_t KindSlots = 9;

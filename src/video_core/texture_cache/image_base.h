@@ -152,6 +152,8 @@ struct ImageBase {
     VAddr cpu_addr_end = 0;
 
     u64 modification_tick = 0;
+    // Last refresh from guest memory, for ordering mixed-sample alias copies.
+    u64 alias_load_tick{};
     /// FRITCHII_EARLY_COMPUTE (dry): the scheduler tick of its last GPU write (MarkModification).
     u64 early_write_tick = 0;
     size_t lru_index = SIZE_MAX;

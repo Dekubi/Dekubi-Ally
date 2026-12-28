@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -22,7 +23,11 @@
 
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/string_util.h"
 #include "common/swap.h"
+#include "core/file_sys/common_funcs.h"
+#include "core/file_sys/control_metadata.h"
+#include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 
 namespace FileSys {
@@ -139,6 +144,7 @@ static_assert(sizeof(TlvHeader) == TlvHeaderSize);
 
 enum MetaType : u16 {
     MetaNpdm = 0x0001,
+    MetaNacp = 0x0002,
     MetaIcon = 0x0003,
     MetaDisplayVersion = 0x0004,
     MetaTitleName = 0x0005,
@@ -623,6 +629,25 @@ bool NupContainer::ValidateDirTree() const {
     return true;
 }
 
+std::string NupContainer::PackageInfo::DisplayVersion() const {
+    if (!display_version.empty()) {
+        return display_version;
+    }
+    if (nacp.size() == sizeof(RawNACP)) {
+        constexpr auto size = sizeof(RawNACP::version_string);
+        const auto* label =
+            reinterpret_cast<const char*>(nacp.data() + offsetof(RawNACP, version_string));
+        auto value = Common::StringFromFixedZeroTerminatedBuffer({label, size}, size);
+        if (!value.empty()) {
+            return value;
+        }
+    }
+    if (version == 0) {
+        return {};
+    }
+    return fmt::format("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF);
+}
+
 bool NupContainer::ParseMeta(PackageInfo& package) {
     if (package.meta_offset == 0) {
         return true;
@@ -645,6 +670,11 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
         switch (header.type) {
         case MetaNpdm:
             package.npdm.assign(payload, payload + header.size);
+            break;
+        case MetaNacp:
+            if (header.size == sizeof(RawNACP)) {
+                package.nacp.assign(payload, payload + header.size);
+            }
             break;
         case MetaIcon:
             package.icon.assign(payload, payload + header.size);
@@ -872,6 +902,37 @@ void NupContainer::BuildDirTree(u32 dir_index, VectorVfsDirectory& out, bool ser
     }
 }
 
+bool NupContainer::WalkPackageTree(std::size_t package_index, const TreeVisitor& visit) const {
+    if (package_index >= packages.size()) {
+        return true;
+    }
+    std::vector<std::string> path;
+    return WalkDir(packages[package_index].root_dir, path, visit);
+}
+
+bool NupContainer::WalkDir(u32 dir_index, std::vector<std::string>& path,
+                           const TreeVisitor& visit) const {
+    const DirNode& node = dirs[dir_index];
+    const u64 end = static_cast<u64>(node.first_child) + node.child_count;
+    for (u64 slot = node.first_child; slot < end; ++slot) {
+        const u32 child = children[slot];
+        bool keep_going;
+        if (child >= dirs.size()) {
+            const std::size_t index = child - static_cast<u32>(dirs.size());
+            path.push_back(files[index].name);
+            keep_going = visit(path, index);
+        } else {
+            path.push_back(dirs[child].name);
+            keep_going = visit(path, std::nullopt) && WalkDir(child, path, visit);
+        }
+        path.pop_back();
+        if (!keep_going) {
+            return false;
+        }
+    }
+    return true;
+}
+
 VirtualDir NupContainer::BuildPackageDir(u32 dir_index, bool serve_stand_ins) {
     auto out = std::make_shared<VectorVfsDirectory>(std::vector<VirtualFile>{},
                                                     std::vector<VirtualDir>{}, dirs[dir_index].name);
@@ -908,6 +969,31 @@ VirtualDir NupContainer::GetRomFSDir(std::size_t package_index) {
         romfs_dir_cache[package_index] = BuildPackageDir(packages[package_index].romfs_dir, true);
     }
     return romfs_dir_cache[package_index];
+}
+
+std::map<u64, VirtualFile> NupContainer::GetAddonRomFS(u64 addon_base_id) {
+    std::map<u64, std::size_t> selected;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        const auto& package = packages[i];
+        if (package.kind != PackageKind::Addon || package.romfs_dir == NoDir ||
+            package.title_id < addon_base_id ||
+            package.title_id - addon_base_id > AOC_TITLE_ID_MASK) {
+            continue;
+        }
+        const auto it = selected.find(package.title_id);
+        if (it == selected.end() || package.version > packages[it->second].version) {
+            selected[package.title_id] = i;
+        }
+    }
+    std::map<u64, VirtualFile> entries;
+    for (const auto& [id, index] : selected) {
+        if (const auto dir = GetRomFSDir(index)) {
+            if (auto romfs = CreateRomFS(dir)) {
+                entries.emplace(id, std::move(romfs));
+            }
+        }
+    }
+    return entries;
 }
 
 VirtualDir NupContainer::GetPackageDir(std::size_t package_index) {

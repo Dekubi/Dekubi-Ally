@@ -173,6 +173,7 @@ try
     , memory_allocator(device)
     , state_tracker()
     , scheduler(device, state_tracker)
+    , temporal_effects(device, memory_allocator, scheduler, gpu)
     , swapchain(*surface,
                 device,
                 scheduler,
@@ -264,6 +265,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     RenderAppletCaptureLayer(framebuffers);
 
     if (!render_window.IsShown()) {
+        temporal_effects.Drop();
         return;
     }
 
@@ -281,18 +283,33 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
                                swapchain.GetImageViewFormat());
 
 #ifdef HAS_LSFG
-    void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
-
-    frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
-                      GuestExtent(framebuffers));
-
-    const size_t generated_frames = frame_gen.GeneratedFrameCount();
+    const auto planned = frame_gen.WantedGenerations(present_manager.MaxExtraFrames());
+    const auto provider = temporal_effects.Process(
+        *frame, present_manager.SwapchainImageFormat(), planned,
+        static_cast<u32>(present_manager.SwapchainImageCount()));
+    const bool native = provider == Temporal::Output::Interpolated;
+    if (provider == Temporal::Output::Fallback) {
+        frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
+                          GuestExtent(framebuffers));
+    } else {
+        frame_gen.SuspendInterpolation();
+    }
+    const size_t generated_frames = native ? 1 : provider == Temporal::Output::Fallback
+                                                      ? frame_gen.GeneratedFrameCount() : 0;
     for (size_t generation = 0; generation < generated_frames; ++generation) {
-        Frame* generated = present_manager.GetRenderFrame();
+        Frame* generated = present_manager.GetRenderFrame(true);
         blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
-        frame_gen.GenerateInto(device, generated, generation);
+        if (native) {
+            temporal_effects.CopyInterpolation(*generated);
+        } else {
+            frame_gen.GenerateInto(device, generated, generation);
+        }
         generated->render_tick = scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
+        if (++generated_submissions == 1 || generated_submissions % 600 == 0) {
+            LOG_INFO(Render_Vulkan, "Generated frames submitted for presentation: {}",
+                     generated_submissions);
+        }
     }
 #endif
 
@@ -311,6 +328,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     gpu.RendererFrameEndNotify();
     rasterizer.TickFrame();
+    present_manager.BeginNextFrame();
     if (trace) {
         const auto end = std::chrono::steady_clock::now();
         const auto ms = [](auto duration) {

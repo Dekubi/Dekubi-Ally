@@ -290,9 +290,26 @@ struct ImageDescriptor {
     u32 count;
     u32 size_shift;
     bool is_byte_addressed{};
+    /// Fragment-stage pixel-state image accessed only by ImageAtomic* at FragCoord integer coords.
+    /// Fits in struct padding to preserve sizeof(ImageDescriptor) == 36.
+    bool is_pixel_state{};
+    /// Fallback TexturePixelFormat for typeless storage image reads on hosts lacking
+    /// shaderStorageImageReadWithoutFormat (0xFF = none). Fits in struct padding.
+    u8 read_format_raw{0xFF};
     /// Index in Info::handle_programs when the handle is computed at draw time (read from a
     /// storage buffer), ~0 when it is the constant buffer word.
     u32 handle_program{~0U};
+
+    [[nodiscard]] std::optional<TexturePixelFormat> ReadFormat() const noexcept {
+        if (read_format_raw == 0xFF) {
+            return std::nullopt;
+        }
+        return static_cast<TexturePixelFormat>(read_format_raw);
+    }
+
+    void SetReadFormat(std::optional<TexturePixelFormat> fmt) noexcept {
+        read_format_raw = fmt ? static_cast<u8>(*fmt) : u8{0xFF};
+    }
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };
@@ -410,6 +427,13 @@ struct Info {
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};
     bool uses_render_area{};
+    /// WarpSharedOrderPass inserted subgroup memory barriers for warp-synchronous shared memory.
+    /// These 3 flags fit in the 3 padding bytes before used_constant_buffer_types (sizeof(Info) == 7040).
+    bool orders_warp_shared_memory{};
+    /// ConditionalBarrierPass added barrier vote instructions in shared memory.
+    bool uses_barrier_vote{};
+    /// ConditionalBarrierPass found a barrier under divergent control flow.
+    bool demoted_conditional_barrier{};
 
     IR::Type used_constant_buffer_types{};
     IR::Type used_storage_buffer_types{};

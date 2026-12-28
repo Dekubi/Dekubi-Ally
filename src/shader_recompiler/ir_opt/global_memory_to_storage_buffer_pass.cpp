@@ -514,7 +514,14 @@ struct TrackingConditions {
         IR::Block* merge;
     };
     std::unordered_map<const IR::Inst*, IR::Block*> owners;
-    std::unordered_map<IR::Block*, std::vector<Scope>> scopes;
+    // Share enclosing predicates between blocks instead of copying the whole stack for
+    // each block. One-based indices survive reallocation and zero means no enclosing If.
+    struct ScopeNode {
+        Predicate condition;
+        size_t parent;
+    };
+    std::vector<ScopeNode> scope_nodes;
+    std::unordered_map<IR::Block*, size_t> scopes;
     std::unordered_map<IR::Block*, std::vector<Scope>> merges;
     std::unordered_map<IR::Block*, IR::Block*> loops;
     IR::Block* current{};
@@ -529,7 +536,7 @@ struct TrackingConditions {
                 }
             }
         }
-        std::vector<Scope> active;
+        size_t active{};
         std::vector<IR::Block*> loop_stack;
         IR::Block* previous{};
         for (const auto& node : program.syntax_list) {
@@ -544,11 +551,12 @@ struct TrackingConditions {
                 const Scope scope{Literal(node.data.if_node.cond), previous,
                                   node.data.if_node.merge};
                 merges[scope.merge].push_back(scope);
-                active.push_back(scope);
+                scope_nodes.push_back({scope.condition, active});
+                active = scope_nodes.size();
                 break;
             }
             case IR::AbstractSyntaxNode::Type::EndIf:
-                active.pop_back();
+                active = scope_nodes[active - 1].parent;
                 break;
             case IR::AbstractSyntaxNode::Type::Loop:
                 loop_stack.push_back(node.data.loop.body);
@@ -752,8 +760,8 @@ struct TrackingConditions {
         }
         for (const auto& branch : merge->second) {
             const auto [condition, positive] = branch.condition;
-            for (const auto& known : current_scopes->second) {
-                const auto [known_condition, known_positive] = known.condition;
+            for (size_t node = current_scopes->second; node; node = scope_nodes[node - 1].parent) {
+                const auto [known_condition, known_positive] = scope_nodes[node - 1].condition;
                 if (condition != known_condition) {
                     continue;
                 }

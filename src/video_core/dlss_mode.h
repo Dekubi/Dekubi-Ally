@@ -44,6 +44,10 @@ constexpr Quality Preferred(Extent render, Extent output) {
     if (ratio >= 0.99f) {
         return Quality::Native;
     }
+    // MKW-THWOMP's 1.15x to 1.4x band. The driver must still accept both dimensions.
+    if (ratio > 1.0f / 1.4f && ratio <= 1.0f / 1.15f) {
+        return Quality::UltraQuality;
+    }
     if (ratio >= 0.65f) {
         return Quality::Quality;
     }
@@ -73,7 +77,10 @@ Selection Select(Quality requested, Extent render, Extent output, Query&& query)
     }
     const auto preferred = Preferred(render, output);
     for (const auto mode : {preferred, Quality::Quality, Quality::Balanced, Quality::Performance,
-                            Quality::UltraPerformance, Quality::Native}) {
+                            Quality::UltraPerformance, Quality::Native, Quality::UltraQuality}) {
+        if (mode == requested) {
+            continue;
+        }
         if (const auto range = query(mode); range && Fits(render, output, mode, *range)) {
             return {mode, requested_range, requested != Quality::Automatic};
         }

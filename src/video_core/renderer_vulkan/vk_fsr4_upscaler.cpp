@@ -141,10 +141,14 @@ bool OutputCheckEnabled() {
     return on;
 }
 
-/// Where a black FSR 4 is remembered with the GPU and driver it was seen on: the next start goes
-/// straight to FSR 3.1 instead of showing black again, until the driver changes.
+bool WantsInt8() {
+    return Settings::values.oot_anti_aliasing.GetValue() == Settings::OotAntiAliasing::Pssr;
+}
+
+/// A failed INT8 provider must not blacklist the official AMD provider, or vice versa.
 std::filesystem::path BlackMarkerPath() {
-    return Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "fsr4_black.txt";
+    return Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) /
+           (WantsInt8() ? "pssr_int8_black.txt" : "fsr4_black.txt");
 }
 
 std::string DriverTag(const Device& device) {
@@ -199,16 +203,23 @@ std::optional<Provider> FindFsr4(const FfxRuntime::Api& api, const Device& devic
     }
     std::string offered;
     std::optional<Provider> fsr4;
+    const bool int8 = WantsInt8();
     for (u64 i = 0; i < count; ++i) {
         const std::string name = names[i] ? names[i] : "";
         offered += (offered.empty() ? "" : ", ") + name;
-        // Newest first.
-        if (!fsr4 && !name.empty() && name[0] >= '4' && name[0] <= '9') {
-            fsr4 = Provider{ids[i], name};
+        // The INT8 runtime pads its names and lists 4.0.2 before 4.1.1.
+        const auto first = name.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos || name[first] < '4' || name[first] > '9' ||
+            (name.find("INT8") != std::string::npos) != int8) {
+            continue;
+        }
+        const auto version = name.substr(first);
+        if (!fsr4 || (int8 && fsr4->name.starts_with("4.0.") && !version.starts_with("4.0."))) {
+            fsr4 = Provider{ids[i], version};
         }
     }
     LOG_INFO(Render_Vulkan, "AMD FSR 4: upscalers offered for {}: {}{}", device.GetModelName(),
-             offered, fsr4 ? "" : " (no FSR 4; using FSR 3.1)");
+             offered, fsr4 ? "" : " (no matching FSR 4 provider)");
     return fsr4;
 }
 } // Anonymous namespace
@@ -237,7 +248,7 @@ Fsr4Upscaler::Fsr4Upscaler(const Device& device_, Scheduler& scheduler_,
     if (BlackMarked(device)) {
         LOG_WARNING(Render_Vulkan,
                     "AMD FSR 4 drew a black picture on this GPU and driver in an earlier session: "
-                    "using FSR 3.1. A driver update brings FSR 4 back (FRITCHII_FSR4_CHECK=0 "
+                    "using the fallback. A driver update brings FSR 4 back (FRITCHII_FSR4_CHECK=0 "
                     "tries it anyway).");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
@@ -283,19 +294,44 @@ bool Fsr4Upscaler::CreateContext(VkExtent2D render_size, VkExtent2D upscale_size
     ffxCreateContextDescUpscale create{};
     create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     create.header.pNext = &api_version.header;
-    // Tonemapped LDR colour, standard (not reversed) finite depth, exposure given (unit). The
+    // Tonemapped LDR colour, finite depth, exposure given (unit). The
     // colour is perceptual (gamma encoded); FRITCHII_FSR4_LINEAR calls it linear as before.
     create.flags =
         VideoCommon::OcarinaFsr4LinearColor() ? 0u : FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+    // Both motion passes already produce unjittered displacements in render pixels.
+    if (UsesInt8()) {
+        create.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
+    }
     create.maxRenderSize = {render_size.width, render_size.height};
     create.maxUpscaleSize = {upscale_size.width, upscale_size.height};
     create.fpMessage = Message;
     ffxContext ctx{};
-    const ffxReturnCode_t result = api->create_context(&ctx, &create.header, nullptr);
+    auto result = api->create_context(&ctx, &create.header, nullptr);
+    if (result == FFX_API_RETURN_ERROR_PARAMETER && !ctx && UsesInt8()) {
+        // Older standalone providers predate the SDK's API version extension.
+        // Keep the selected provider ID and pass the Vulkan backend directly.
+        LOG_WARNING(Render_Vulkan, "FSR 4: {} rejected SDK descriptors, retrying with Vulkan "
+                                   "backend and provider ID only", provider_name);
+        create.header.pNext = &backend.header;
+        backend.header.pNext = &version_override.header;
+        version_override.header.pNext = nullptr;
+        result = api->create_context(&ctx, &create.header, nullptr);
+        if (result == FFX_API_RETURN_ERROR_PARAMETER && !ctx) {
+            // Standalone Vulkan providers can use the original backend descriptor ID.
+            ffxCreateBackendVKDesc_DEPRECATED legacy{};
+            legacy.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
+            legacy.header.pNext = &version_override.header;
+            legacy.vkDevice = backend.deviceContext.vkDevice;
+            legacy.vkPhysicalDevice = backend.deviceContext.vkPhysicalDevice;
+            legacy.vkDeviceProcAddr = backend.deviceContext.vkDeviceProcAddr;
+            create.header.pNext = &legacy.header;
+            result = api->create_context(&ctx, &create.header, nullptr);
+        }
+    }
     if (result != FFX_API_RETURN_OK) {
-        LOG_ERROR(Render_Vulkan, "FSR 4: ffxCreateContext {}x{} -> {}x{} failed ({}); using FSR 3.1",
-                  render_size.width, render_size.height, upscale_size.width, upscale_size.height,
-                  result);
+        LOG_ERROR(Render_Vulkan, "FSR 4: {} ffxCreateContext {}x{} -> {}x{} failed ({})",
+                  provider_name, render_size.width, render_size.height, upscale_size.width,
+                  upscale_size.height, result);
         return false;
     }
     context = ctx;
@@ -377,7 +413,7 @@ void Fsr4Upscaler::GiveUpBlack() {
         std::ofstream file{BlackMarkerPath(), std::ios::trunc};
         file << DriverTag(device) << '\n';
     }
-    LOG_ERROR(Render_Vulkan, "AMD FSR 4 drew a black picture on this GPU and driver: using FSR 3.1 "
+    LOG_ERROR(Render_Vulkan, "AMD FSR 4 drew a black picture on this GPU and driver: using fallback "
                              "from now on. A driver update may fix FSR 4.");
     health_done = true;
     health_buffer = vk::Buffer{};
@@ -482,11 +518,10 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
                              in.upscale_size.height != upscale_extent.height;
     if (new_context) {
         if (!CreateContext(in.render_size, in.upscale_size)) {
-            // Out of video memory, typically, and a scene load is when memory is shortest: FSR 3.1
-            // draws meanwhile and FSR 4 is tried again a few times, later.
+            // Retry after transient allocation failures during scene loads.
             constexpr std::array<s64, 4> waits_s{10, 30, 90, 240};
             const bool again = create_failures < waits_s.size();
-            LOG_WARNING(Render_Vulkan, "FSR 4: FSR 3.1 draws{}",
+            LOG_WARNING(Render_Vulkan, "FSR 4: {} draws{}", WantsInt8() ? "native PSSR" : "FSR 3.1",
                         again ? fmt::format(", next try in {} s", waits_s[create_failures])
                               : std::string{" for the rest of this session"});
             retry_at_ns =
@@ -528,8 +563,10 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
     dispatch.header.pNext = nullptr;
     dispatch.color = Resource(in.color.image, in.color.format, in.render_size, 0,
                               FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    const bool inverted = UsesInt8();
     dispatch.depth = Resource(in.depth.image, in.depth.format, in.render_size,
-                              FFX_API_RESOURCE_USAGE_DEPTHTARGET,
+                              inverted ? FFX_API_RESOURCE_USAGE_READ_ONLY
+                                       : FFX_API_RESOURCE_USAGE_DEPTHTARGET,
                               FFX_API_RESOURCE_STATE_COMPUTE_READ);
     dispatch.motionVectors = Resource(in.motion_vectors.image, in.motion_vectors.format,
                                       in.render_size, 0, FFX_API_RESOURCE_STATE_COMPUTE_READ);
@@ -550,8 +587,8 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
     dispatch.frameTimeDelta = in.frame_time_ms;
     dispatch.preExposure = 1.0f;
     dispatch.reset = in.reset || new_context;
-    dispatch.cameraNear = in.camera_near;
-    dispatch.cameraFar = in.camera_far;
+    dispatch.cameraNear = inverted ? in.camera_far : in.camera_near;
+    dispatch.cameraFar = inverted ? in.camera_near : in.camera_far;
     dispatch.cameraFovAngleVertical = in.vertical_fov;
     dispatch.viewSpaceToMetersFactor = 1.0f;
     dispatch.flags = 0;
@@ -587,7 +624,7 @@ bool Fsr4Upscaler::Upscale(const Inputs& in) {
         ffxContext ctx = context;
         const ffxReturnCode_t result = api->dispatch(&ctx, &recorded.header);
         if (result != FFX_API_RETURN_OK && !failed.exchange(true)) {
-            LOG_ERROR(Render_Vulkan, "FSR 4: ffxDispatch failed ({}); using FSR 3.1", result);
+            LOG_ERROR(Render_Vulkan, "FSR 4: ffxDispatch failed ({}); using fallback", result);
         }
 
         boost::container::static_vector<VkImageMemoryBarrier, 5> back{

@@ -342,6 +342,8 @@ TEST_CASE("GpuSplit CB batching respects device remaps within GPU big pages",
     SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
     auto& table = process.GetPageTable().GetImpl();
     table.Resize(20, 12);
+    f.physical.buffer.Commit(0x10000, 0x10000);
+    f.physical.buffer.Commit(0x30000, 0x1000);
     auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000);
     auto* replacement = f.physical.GetPointerFromRaw<u8>(0x30000);
     for (u64 page = 0; page < 16; ++page) {
@@ -544,6 +546,7 @@ TEST_CASE("GpuSplit dispatch preserves mapped uploads and macro boundaries",
     constexpr DAddr device_address = 0x10000;
     for (u64 page = 0; page < 3; ++page) {
         const VAddr virtual_address = 0x4000 + page * 0x1000;
+        f.physical.buffer.Commit(0x10000 + page * 0x8000, 0x1000);
         auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000 + page * 0x8000);
         table.entries.GetAndFault(virtual_address >> 12)
             .Store(false, Common::PageType::Memory, 1,
@@ -701,6 +704,7 @@ TEST_CASE("GpuSplit CB batching preserves words at the GPU address space end",
     SCOPE_EXIT { f.system.Kernel().UnregisterKernelObject(&process); };
     auto& table = process.GetPageTable().GetImpl();
     table.Resize(20, 12);
+    f.physical.buffer.Commit(0x10000, 0x1000);
     auto* backing = f.physical.GetPointerFromRaw<u8>(0x10000);
     table.entries.GetAndFault(4).Store(false, Common::PageType::Memory, 1,
                                      reinterpret_cast<uintptr_t>(backing) - 0x4000);

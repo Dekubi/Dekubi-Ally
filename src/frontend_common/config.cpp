@@ -280,7 +280,10 @@ void Config::ReadDataStorageValues() {
     using namespace Common::FS;
 
     const auto setPath = [this](const EdenPath& path, const char* setting) {
-        SetEdenPath(path, ReadStringSetting(std::string(setting)));
+        const auto configured = ReadStringSetting(std::string(setting));
+        if (!configured.empty()) {
+            SetEdenPath(path, configured);
+        }
     };
 
     setPath(EdenPath::NANDDir, "nand_directory");
@@ -385,8 +388,10 @@ void Config::ReadScreenshotValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Screenshots));
 
     ReadCategory(Settings::Category::Screenshots);
-    FS::SetEdenPath(FS::EdenPath::ScreenshotsDir,
-                    ReadStringSetting(std::string("screenshot_path")));
+    const auto screenshot_path = ReadStringSetting(std::string("screenshot_path"));
+    if (!screenshot_path.empty()) {
+        FS::SetEdenPath(FS::EdenPath::ScreenshotsDir, screenshot_path);
+    }
 
     EndGroup();
 }

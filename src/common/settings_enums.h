@@ -151,7 +151,9 @@ ENUM(AntiAliasing, None, Fxaa, Smaa);
 ENUM(OotAntiAliasing, Game, NoSharpening, Fsr3, Fsr4, Pssr, Xess, Dlss);
 // New values go last: the number is what config files store.
 ENUM(DlssPreset, Default, J, K, L, M, E, Auto);
-ENUM(NvidiaDlssQuality, Automatic, Native, Quality, Balanced, Performance, UltraPerformance);
+// Append only. These ordinals are saved in global and per-game configurations.
+ENUM(NvidiaDlssQuality, Automatic, Native, Quality, Balanced, Performance, UltraPerformance,
+     UltraQuality);
 ENUM(AspectRatio, R16_9, R4_3, R21_9, R16_10, Stretch);
 ENUM(ConsoleMode, Handheld, Docked);
 ENUM(AppletMode, HLE, LLE, Disabled);

@@ -105,6 +105,7 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/sgsr1_shader_mobile_edge_direction.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/dlss_network_probe.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_camera_motion.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_invert_depth.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_actor_motion.vert
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_actor_motion.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/sim_gpu_burn.comp
@@ -116,7 +117,13 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_dlss_effects_base.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_dlss_bias.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/ocarina_motion_view.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/temporal_nr_codec.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/temporal_inputs.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/temporal_warp.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/fsr3_optical_flow.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyramid_flow.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyramid_luma.comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyramid_median.comp
     ${CMAKE_CURRENT_SOURCE_DIR}/fsr3_frame_interpolation.comp
 )
 

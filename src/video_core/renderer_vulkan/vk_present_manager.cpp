@@ -20,7 +20,11 @@
 #endif
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_perf.h"
+#include "video_core/renderer_vulkan/present/intel_presenter.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
+#ifdef EGLANTINE_STREAMLINE
+#include "video_core/vulkan_common/streamline.h"
+#endif
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/vulkan_common/vk_enum_string_helper.h"
@@ -156,9 +160,21 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
     , use_present_thread{Settings::values.async_presentation.GetValue()}
 {
+#ifdef EGLANTINE_STREAMLINE
+    if (Streamline::HasFrameGeneration()) use_present_thread = false;
+#endif
     SetImageCount();
 
     auto& dld = device.GetLogical();
+    if (device.IsAmdAntiLagEnabled()) {
+        const auto get_proc = device.GetDispatchLoader().vkGetDeviceProcAddr;
+        if (get_proc) {
+            anti_lag_update = reinterpret_cast<PFN_vkAntiLagUpdateAMD>(
+                get_proc(*dld, "vkAntiLagUpdateAMD"));
+        }
+        LOG_INFO(Render_Vulkan, "AMD Anti-Lag 2 host frame markers: {}",
+                 anti_lag_update ? "enabled" : "unavailable");
+    }
     cmdpool = dld.CreateCommandPool({
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .pNext = nullptr,
@@ -234,7 +250,40 @@ PresentManager::~PresentManager() {
     }
 }
 
-Frame* PresentManager::GetRenderFrame() {
+// Adapted from MKW-THWOMP 0.4.0 vk_reflex.c. The guest samples input asynchronously.
+// Use host frame boundaries and preserve the ID through asynchronous presentation.
+void PresentManager::UpdateAntiLag(VkAntiLagStageAMD stage, u64 id) const {
+    const VkAntiLagPresentationInfoAMD info{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD,
+        .pNext = nullptr,
+        .stage = stage,
+        .frameIndex = id,
+    };
+    const VkAntiLagDataAMD data{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD,
+        .pNext = nullptr,
+        .mode = VK_ANTI_LAG_MODE_ON_AMD,
+        .maxFPS = 0,
+        .pPresentationInfo = &info,
+    };
+    anti_lag_update(*device.GetLogical(), &data);
+}
+
+void PresentManager::BeginNextFrame() {
+    if (anti_lag_update) {
+        UpdateAntiLag(VK_ANTI_LAG_STAGE_INPUT_AMD, ++anti_lag_input_id);
+    }
+    if (device.ReflexMode()) {
+        // The present thread may be using or recreating the swapchain. Never block
+        // the renderer behind it just to apply an optional latency hint.
+        std::unique_lock lock{swapchain_mutex, std::try_to_lock};
+        if (lock.owns_lock()) {
+            swapchain.ReflexSleep();
+        }
+    }
+}
+
+Frame* PresentManager::GetRenderFrame(bool generated) {
 
     // The renderer waits for the present thread (tools/nx2/critical_path.py's table).
     Common::Nx2Timeline::Span timeline_span{"present: wait for free frame"};
@@ -286,11 +335,48 @@ Frame* PresentManager::GetRenderFrame() {
         device.ReportLoss();
     }
     frame->present_done.Reset();
+    frame->anti_lag_id = generated ? 0 : anti_lag_input_id;
+    frame->generated = generated;
+    frame->native_input.reset();
 
     return frame;
 }
 
+bool PresentManager::PresentExternal(Frame* frame) {
+    // Never leave borrowed snapshot pointers on the asynchronous queue. Drain that
+    // queue before changing window ownership between Vulkan and DXGI.
+    scheduler.WaitWorker();
+    WaitPresent();
+    bool consumed{};
+    if (frame->native_input && !scheduler.intel_present_unavailable) {
+        if (!intel) intel = std::make_unique<Temporal::IntelPresenter>(device, scheduler);
+        const auto& window = render_window.GetWindowInfo();
+        const bool usable = window.type == Core::Frontend::WindowSystemType::Windows &&
+                            window.render_surface && intel->Ready();
+        if (usable && swapchain.IsCreated()) RecreateSwapchain(frame, true);
+        if (!usable || !intel->Submit(*frame, window.render_surface, consumed)) {
+            scheduler.intel_present_unavailable = true;
+            LOG_WARNING(Render_Vulkan, "XeFG declined presentation, restoring Vulkan");
+            intel.reset();
+        }
+    } else {
+        intel.reset();
+    }
+    frame->native_input.reset();
+    if (!intel && !swapchain.IsCreated()) RecreateSwapchain(frame);
+
+    // The interop submit consumes render_ready exactly once. A failed DXGI Present
+    // after that submit can only fall back on the next frame.
+    if (consumed) {
+        std::lock_guard lock{free_mutex};
+        free_queue.push_back(frame);
+        free_cv.notify_one();
+    }
+    return consumed;
+}
+
 void PresentManager::Present(Frame* frame) {
+    if ((frame->native_input || intel) && PresentExternal(frame)) return;
     if (use_present_thread) {
         scheduler.Record([this, frame](vk::CommandBuffer) {
             frame->queued_at = std::chrono::steady_clock::now();
@@ -683,7 +769,7 @@ void PresentManager::DrainShown() {
     }
 }
 
-void PresentManager::RecreateSwapchain(Frame* frame) {
+void PresentManager::RecreateSwapchain(Frame* frame, bool suspend) {
     // Nothing may wait on the old swapchain while it is replaced: its queued ids count as lost.
     std::unique_lock wl{present_wait_mutex, std::defer_lock};
     if (present_wait_enabled) {
@@ -696,6 +782,10 @@ void PresentManager::RecreateSwapchain(Frame* frame) {
         for (const PendingWait& item : dropped) {
             ReportShown(item.id, std::chrono::steady_clock::now(), true);
         }
+    }
+    if (suspend) {
+        swapchain.SuspendForExternalPresentation();
+        return;
     }
     swapchain.Create(*surface, frame->width, frame->height); // Pass raw pointer
     SetImageCount();
@@ -751,6 +841,13 @@ void PresentManager::DiscardFrame(Frame* frame) {
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
+#ifdef EGLANTINE_STREAMLINE
+    if (Streamline::HasFrameGeneration() && !Streamline::CanPresent()) {
+        // Consume render_ready exactly once, before acquiring a swapchain image.
+        DiscardFrame(frame);
+        return;
+    }
+#endif
     bool requires_recreation = false;
 
     for (u32 attempt = 0; attempt < MAX_PRESENT_ATTEMPTS; ++attempt) {
@@ -913,9 +1010,14 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         VK_PIPELINE_STAGE_TRANSFER_BIT,
     };
 
+    const VkLatencySubmissionPresentIdNV latency_id{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+        .pNext = nullptr,
+        .presentID = swapchain.ReflexPresentId(),
+    };
     const VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
+        .pNext = latency_id.presentID != 0 ? &latency_id : nullptr,
         .waitSemaphoreCount = 2U,
         .pWaitSemaphores = wait_semaphores.data(),
         .pWaitDstStageMask = wait_stage_masks.data(),
@@ -932,8 +1034,10 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         std::scoped_lock submit_lock{scheduler.submit_mutex};
         Common::Nx2Hitch::StallLeave(lock_stall);
         const Common::Nx2Hitch::StallScope submit_stall{"present: submit the copy"};
-        switch (const VkResult result =
-                    device.GetGraphicsQueue().Submit(submit_info, *frame->present_done)) {
+        swapchain.ReflexMarker(VK_LATENCY_MARKER_RENDERSUBMIT_START_NV, latency_id.presentID);
+        const VkResult result = device.GetGraphicsQueue().Submit(submit_info, *frame->present_done);
+        swapchain.ReflexMarker(VK_LATENCY_MARKER_RENDERSUBMIT_END_NV, latency_id.presentID);
+        switch (result) {
         case VK_SUCCESS:
             break;
         case VK_ERROR_DEVICE_LOST:
@@ -957,7 +1061,10 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     }
 
     // Present
-    last_present_id = swapchain.Present(render_semaphore);
+    if (frame->anti_lag_id != 0) {
+        UpdateAntiLag(VK_ANTI_LAG_STAGE_PRESENT_AMD, frame->anti_lag_id);
+    }
+    last_present_id = swapchain.Present(render_semaphore, frame->generated);
 }
 
 } // namespace Vulkan

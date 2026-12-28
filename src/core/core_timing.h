@@ -73,6 +73,10 @@ extern std::atomic<u64> g_inline_cntpct_factor;
 /// Recomputes g_inline_cntpct_factor from the settings (MakeJit, System::ApplySettings).
 void RefreshInlineCntpct();
 
+/// Converts a guest timeout in nanoseconds to host nanoseconds, inverse of GetClockTicks scaling.
+/// Guards against 128-bit/64-bit overflow and never truncates a positive timeout to 0.
+[[nodiscard]] s64 GuestNsToHostNs(s64 guest_ns);
+
 class CoreTiming {
 public:
     CoreTiming();

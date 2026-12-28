@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 
 #include "common/common_types.h"
@@ -40,6 +41,7 @@ public:
     ~RomFSFactory();
 
     void SetPackedUpdate(VirtualFile packed_update_raw);
+    void SetAddonRomFS(const std::map<u64, VirtualFile>& addons);
     [[nodiscard]] VirtualFile OpenCurrentProcess(u64 current_process_title_id) const;
     [[nodiscard]] VirtualFile OpenPatchedRomFS(u64 title_id, ContentRecordType type) const;
     [[nodiscard]] VirtualFile OpenPatchedRomFSWithProgramIndex(u64 title_id, u8 program_index,
@@ -51,6 +53,7 @@ public:
 private:
     VirtualFile file;
     VirtualFile packed_update_raw;
+    std::map<u64, VirtualFile> addon_romfs;
 
     VirtualFile base;
 

@@ -155,6 +155,8 @@ void MainWindow::SetUpLichiiUi() {
                      this, [this] { return emulation_running || boot_in_progress; });
              }});
 
+    // Shutdown clears emulation_running before the window closes. Keep deferred prompts
+    // out of that interval so their modal loops cannot keep the application alive.
     // "What's new" once per version after an update, when nothing else is on screen: no other
     // dialog (first-launch question, update offer, restart note) and no game running.
     const bool used_before = Settings::values.oot_fps_asked.GetValue();
@@ -165,7 +167,7 @@ void MainWindow::SetUpLichiiUi() {
             const bool first_question_pending =
                 !launched_with_game && !Settings::values.oot_fps_asked.GetValue();
             if (QApplication::activeModalWidget() != nullptr || first_question_pending ||
-                emulation_running || boot_in_progress) {
+                close_pending || emulation_running || boot_in_progress) {
                 return;
             }
             timer->stop();
@@ -196,7 +198,7 @@ void MainWindow::SetUpLichiiUi() {
                     const bool first_question_pending =
                         !launched_with_game && !Settings::values.oot_fps_asked.GetValue();
                     if (QApplication::activeModalWidget() != nullptr || first_question_pending ||
-                        emulation_running || boot_in_progress) {
+                        close_pending || emulation_running || boot_in_progress) {
                         return;
                     }
                     timer->stop();
@@ -219,14 +221,17 @@ void MainWindow::SetUpLichiiUi() {
 
     // Log sharing: asked once; nothing is sent unless the player says yes. 3.0.1 asks once more
     // (every game now, not only OoT), also those who answered the OoT-only question.
-    if (!UISettings::values.share_logs_all_asked.GetValue()) {
+    // A process that forbids uploads must not collect or persist first-run consent.
+    // Leave the question pending for the next normal launch.
+    if (qEnvironmentVariableIntValue("DEKUBI_DISABLE_LOG_SHARING") != 1 &&
+        !UISettings::values.share_logs_all_asked.GetValue()) {
         auto* timer = new QTimer(this);
         timer->setInterval(2000);
         connect(timer, &QTimer::timeout, this, [this, timer] {
             const bool first_question_pending =
                 !launched_with_game && !Settings::values.oot_fps_asked.GetValue();
             if (QApplication::activeModalWidget() != nullptr || first_question_pending ||
-                emulation_running || boot_in_progress) {
+                close_pending || emulation_running || boot_in_progress) {
                 return;
             }
             timer->stop();
@@ -256,7 +261,8 @@ void MainWindow::SetUpLichiiUi() {
         auto* rec_timer = new QTimer(this);
         rec_timer->setInterval(1200);
         connect(rec_timer, &QTimer::timeout, this, [this, rec_timer] {
-            if (QApplication::activeModalWidget() != nullptr || emulation_running || boot_in_progress) {
+            if (QApplication::activeModalWidget() != nullptr || close_pending ||
+                emulation_running || boot_in_progress) {
                 return;
             }
             rec_timer->stop();

@@ -36,6 +36,9 @@ struct Runtime {
     std::vector<std::vector<u8>> allocations;
     StreamUniformRef last{}, bound{};
     u64 tick{1};
+    u64 StreamEpoch() const {
+        return tick;
+    }
     u64 CurrentTick() const {
         return tick;
     }

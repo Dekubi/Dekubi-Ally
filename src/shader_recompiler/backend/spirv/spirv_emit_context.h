@@ -8,6 +8,8 @@
 #include <array>
 #include <bit>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <sirit/sirit.h>
 #include "common/container/unordered_map.h"
@@ -56,6 +58,7 @@ struct ImageBufferDefinition {
     Id pointer_type;
     u32 count;
     bool is_integer;
+    bool is_signed{};
 };
 
 struct ImageDefinition {
@@ -64,6 +67,8 @@ struct ImageDefinition {
     Id pointer_type;
     u32 count;
     bool is_integer;
+    bool is_signed{};
+    bool has_read_format{};
 };
 
 struct UniformDefinitions {
@@ -168,16 +173,27 @@ struct CooperativeHmmaTypes {
     Id matrix_a{};
     Id matrix_b{};
     Id matrix_c{};
-    u32 rows{16}; ///< Rows of A and the accumulator
+    Id matrix_f32{}; ///< The fp32 accumulator of 8x8 tiles, unset for the other shapes
+    Id product{};    ///< The type multiply-adds return
+    u32 rows{16};    ///< Rows of A and the accumulator (8 for the transposed 8x16x16 products)
 };
 
 class EmitContext final : public Sirit::Module {
 public:
     explicit EmitContext(const Profile& profile, const RuntimeInfo& runtime_info,
-                         IR::Program& program, Bindings& binding);
+                         IR::Program& program, Bindings& binding,
+                         bool vulkan_memory_model = false);
     ~EmitContext();
 
     [[nodiscard]] Id Def(const IR::Value& value);
+
+    [[nodiscard]] Id LoadShared(Id result_type, Id pointer);
+    void StoreShared(Id pointer, Id object);
+    [[nodiscard]] std::array<Sirit::MemoryAccessLiteral, 2> SharedMemoryAccess(
+        spv::MemoryAccessMask availability);
+    [[nodiscard]] Id BarrierSemantics(spv::MemorySemanticsMask semantics);
+    [[nodiscard]] Id GuestBarrierSemantics();
+    [[nodiscard]] Id BarrierVoteWord(Id offset);
 
     [[nodiscard]] Id BitOffset8(const IR::Value& offset);
     [[nodiscard]] Id BitOffset16(const IR::Value& offset);
@@ -231,6 +247,7 @@ public:
     const RuntimeInfo& runtime_info;
     const bool requires_coherent_global_memory;
     const bool requires_coherent_image_memory;
+    const bool vulkan_memory_model;
     Stage stage{};
 
     Id void_id{};
@@ -373,6 +390,8 @@ public:
 
     Id shared_store_u8_func{};
     Id shared_store_u16_func{};
+    Id barrier_vote_func{};
+    Id voted_barrier_func{};
     Id increment_cas_shared{};
     Id increment_cas_ssbo{};
     Id decrement_cas_shared{};
@@ -417,10 +436,19 @@ public:
 
     std::array<Id, 2> software_matrix_functions{};
     std::optional<CooperativeHmmaTypes> cooperative_hmma; ///< Set when a program lowers HMMA to it
-    /// Set when HMMA runs on 16x16x16 matrices: each 32-lane subgroup owns 384 words of shared
-    /// memory from this word (A, B and C/D tiles of 16x16 fp16, 128 words each).
+    /// Set when HMMA runs through shared memory: each 32-lane subgroup owns a scratch region
+    /// starting at this word.
     std::optional<u32> tensor_scratch_word;
+    u32 tensor_scratch_warps{};
     Id tensor_subgroup_id{};
+    std::unordered_set<const IR::Inst*> hmma_chained_results;
+    std::unordered_map<const IR::Inst*, Id> hmma_result_matrices;
+    std::unordered_map<const IR::Inst*, std::array<const IR::Inst*, 2>> hmma_operand_sources;
+    std::unordered_map<const IR::Inst*, std::array<Id, 2>> hmma_operand_matrices;
+    std::unordered_map<const IR::Inst*, const IR::Inst*> hmma_pairs;
+    std::unordered_map<const IR::Inst*, Id> hmma_paired_results;
+    std::unordered_set<const IR::Inst*> hmma_pair_seconds;
+    Id software_hmma_stage{};
     std::vector<Id> interfaces;
     std::vector<std::pair<u32, spv::Op>> opcode_rewrites;
     /// Storage float32 atomic adds use OpAtomicFAddEXT (Profile::support_float32_atomic_add).
@@ -500,6 +528,7 @@ private:
     void DefineLocalMemory(const IR::Program& program);
     void DefineSharedMemory(const IR::Program& program);
     void DefineSharedMemoryFunctions(const IR::Program& program);
+    void DefineBarrierVoteFunctions(const IR::Program& program);
     void DefineConstantBuffers(const Info& info, u32& binding);
     void DefineConstantBufferIndirectFunctions(const Info& info);
     void DefineStorageBuffers(const Info& info, u32& binding);

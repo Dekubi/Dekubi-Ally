@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -228,6 +229,7 @@ public:
     [[nodiscard]] const VideoCore::ShaderNotify& ShaderNotify() const;
 
     [[nodiscard]] u64 GetTicks() const;
+    void NotifyApplicationChanged(u64 program_id);
 
     [[nodiscard]] bool IsAsync() const;
 
@@ -254,6 +256,10 @@ public:
     /// This can be used to launch any necessary threads and register any necessary
     /// core timing events.
     void Start();
+
+    /// True from the frontend's shutdown request, before the GPU threads stop.
+    [[nodiscard]] bool IsShuttingDown() const;
+    [[nodiscard]] std::array<f32, 2> FrameWarpStick() const;
 
     /// Performs any additional necessary steps to shutdown GPU emulation.
     void NotifyShutdown();

@@ -1677,6 +1677,20 @@ bool IsBlockLinearSizeCompatible(const ImageInfo& lhs, const ImageInfo& rhs, u32
     }
 }
 
+bool IsPaddedWidth(const ImageInfo& info, u32 width) noexcept {
+    if (info.type != ImageType::e2D || info.num_samples != 1 || width == 0 ||
+        info.size.width <= width) {
+        return false;
+    }
+    ImageInfo narrow = info;
+    narrow.size.width = width;
+    return IsBlockLinearSizeCompatible(info, narrow, 0, 0, false);
+}
+
+bool IsPaddedSquare(const ImageInfo& info) noexcept {
+    return IsPaddedWidth(info, info.size.height);
+}
+
 bool IsBlockLinearSizeCompatibleBPPRelaxed(const ImageInfo& lhs, const ImageInfo& rhs,
                                            u32 lhs_level, u32 rhs_level) noexcept {
     ASSERT(lhs.type != ImageType::Linear);
@@ -1751,6 +1765,31 @@ bool IsLayerStrideCompatible(const ImageInfo& lhs, const ImageInfo& rhs) {
         return true;
     }
     return false;
+}
+
+RelaxedOptions AliasOptions(const ImageInfo& lhs, const ImageInfo& rhs) noexcept {
+    constexpr auto options = RelaxedOptions::Size | RelaxedOptions::Format;
+    // Lichii NX2: some games read a multisampled color target through a texture holding
+    // its individual samples. Restrict conversion to simple, whole sample grids.
+    if ((lhs.num_samples == 1) == (rhs.num_samples == 1) || lhs.type != ImageType::e2D ||
+        rhs.type != ImageType::e2D || lhs.format != rhs.format ||
+        GetFormatType(lhs.format) != SurfaceType::ColorTexture ||
+        DefaultBlockWidth(lhs.format) != 1 || DefaultBlockHeight(lhs.format) != 1 ||
+        lhs.resources.levels != 1 || rhs.resources.levels != 1 ||
+        lhs.resources.layers != 1 || rhs.resources.layers != 1) {
+        return options;
+    }
+    const auto& target = lhs.num_samples == 1 ? rhs : lhs;
+    const auto& texture = lhs.num_samples == 1 ? lhs : rhs;
+    if (target.num_samples != 2 && target.num_samples != 4 && target.num_samples != 8) {
+        return options;
+    }
+    const auto [x, y] = SamplesLog2(target.num_samples);
+    const u32 sx = 1u << x;
+    const u32 sy = 1u << y;
+    const bool complete = texture.size.width % sx == 0 && texture.size.height % sy == 0 &&
+                          target.size.width % sx == 0 && target.size.height % sy == 0;
+    return complete ? options | RelaxedOptions::Samples : options;
 }
 
 std::optional<SubresourceBase> FindSubresource(const ImageInfo& candidate, const ImageBase& image,
