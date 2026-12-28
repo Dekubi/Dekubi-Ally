@@ -19,6 +19,8 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "core/core.h"
+#include "hid_core/frontend/emulated_controller.h"
+#include "hid_core/hid_core.h"
 #include "core/core_timing.h"
 #include "core/gpu_dirty_memory_manager.h"
 #include "core/frontend/emu_window.h"
@@ -37,6 +39,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
+#include "video_core/gpu_split.h"
 #include "video_core/pending_maps.h"
 #include "video_core/gpu_thread.h"
 #include "video_core/gpu_timestamp.h"
@@ -359,14 +362,43 @@ struct GPU::Impl {
     }
 
     [[nodiscard]] u64 GetTicks() const {
-        return ReadGpuTimestamp(system.CoreTiming(), g_nx2_ampere.load(std::memory_order_relaxed),
-                                Settings::values.gpu_clock.GetValue(),
-                                present_ns.load(std::memory_order_relaxed));
+        const bool nx2 = g_nx2_ampere.load(std::memory_order_relaxed);
+        const auto kind = nx2 ? TitleTimestamps() : AmpereTimestamps::Ticks;
+        const auto clock = Settings::values.gpu_clock.GetValue();
+        if (kind == AmpereTimestamps::Durations) {
+            return ReadGpuDurationTimestamp(system.CoreTiming(), clock);
+        }
+        return ReadGpuTimestamp(system.CoreTiming(), kind != AmpereTimestamps::Ticks, clock,
+                                ampere_anchor.load(std::memory_order_relaxed));
+    }
+
+    /// The running title's timestamps (AmpereTimestampsFor). Known once the application process
+    /// exists; until then (program id 0) calibrated nanoseconds are used. An application change
+    /// (NotifyApplicationChanged) replaces the cached answer.
+    [[nodiscard]] AmpereTimestamps TitleTimestamps() const {
+        auto known = title_timestamps.load(std::memory_order_relaxed);
+        if (known == AmpereTimestamps::Unknown) {
+            const u64 program_id = system.GetApplicationProcessProgramID();
+            if (program_id == 0) {
+                return AmpereTimestamps::Calibrated;
+            }
+            const auto found = AmpereTimestampsFor(program_id);
+            if (title_timestamps.compare_exchange_strong(known, found, std::memory_order_relaxed)) {
+                known = found;
+            }
+        }
+        return known;
+    }
+
+    void NotifyApplicationChanged(u64 program_id) {
+        title_timestamps.store(AmpereTimestampsFor(program_id), std::memory_order_relaxed);
     }
 
     void RendererFrameEndNotify() {
-        present_ns.store(static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count()),
-                         std::memory_order_relaxed);
+        ampere_anchor.store(
+            AmpereAnchor::At(static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count()),
+                             Settings::values.gpu_clock.GetValue()),
+            std::memory_order_relaxed);
         system.GetPerfStats().EndGameFrame();
     }
 
@@ -494,11 +526,12 @@ struct GPU::Impl {
         // as before, which lands or downloads those bytes again.
         const bool async = VideoCore::Nx2Debug::Experiment(49) != 0;
         if (!async || !raster_area.in_flight) {
-            const u64 fence = RequestSyncOperation([this, raster_area, area_size, async]() {
+            const u64 fence = RequestSyncOperation([this, raster_area, area_size, async, request]() {
                 // Its own zone: it runs in whatever zone TickWork runs in (a draw's, mostly).
                 const VideoCommon::Nx2Profile::Scope read_scope{
                     VideoCommon::Nx2Profile::Zone::ReadFlush};
                 const u64 start = AsyncReadback::Now();
+                AsyncReadback::Add(AsyncReadback::g_counters.to_started_ns, start - request);
                 // Apply collected guest writes before downloading GPU data over guest memory.
                 InvalidateGPUCache();
                 if (async) {
@@ -510,6 +543,7 @@ struct GPU::Impl {
                 AsyncReadback::Add(AsyncReadback::g_counters.flush_ns,
                                    AsyncReadback::Now() - start);
             });
+            VideoCommon::GpuSplit::Get().RequestTick();
             gpu_thread.TickGPU(is_async);
             WaitForSyncOperation(fence);
             AsyncReadback::Add(AsyncReadback::g_counters.to_flushed_ns,
@@ -581,6 +615,20 @@ struct GPU::Impl {
     }
 
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
+        if (!layers.empty()) {
+            const u32 w = layers[0].width;
+            const u32 h = layers[0].height;
+            const bool docked = Settings::IsDockedMode();
+            const bool global = Settings::values.use_docked_mode.UsingGlobal();
+            if (w != last_composite_width || h != last_composite_height ||
+                docked != last_composite_docked) {
+                last_composite_width = w;
+                last_composite_height = h;
+                last_composite_docked = docked;
+                LOG_INFO(Render, "Composite mode change: {}x{}, docked={}, global={}, layers={}",
+                         w, h, docked, global, layers.size());
+            }
+        }
         const size_t num_fences{fences.size()};
         size_t current_request_counter{};
         if (num_fences != 0) {
@@ -685,7 +733,8 @@ struct GPU::Impl {
     /// (EXP29 & 2 reads it without the lock).
     std::atomic<bool> has_sync_requests{};
     std::atomic<u64> current_sync_fence{};
-    std::atomic<u64> present_ns{};
+    std::atomic<AmpereAnchor> ampere_anchor{};
+    mutable std::atomic<AmpereTimestamps> title_timestamps{AmpereTimestamps::Unknown};
     u64 last_sync_fence{};
 
     VideoCommon::PendingMaps pending_maps;
@@ -712,6 +761,9 @@ struct GPU::Impl {
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
     u64 pending_composite_fence{};
+    u32 last_composite_width{};
+    u32 last_composite_height{};
+    bool last_composite_docked{};
 };
 
 GPU::GPU(Core::System& system, bool is_async, bool use_nvdec)
@@ -871,6 +923,10 @@ u64 GPU::GetTicks() const {
     return impl->GetTicks();
 }
 
+void GPU::NotifyApplicationChanged(u64 program_id) {
+    impl->NotifyApplicationChanged(program_id);
+}
+
 bool GPU::IsAsync() const {
     return impl->is_async;
 }
@@ -924,6 +980,23 @@ void GPU::RendererFrameEndNotify() {
 
 void GPU::Start() {
     impl->Start();
+}
+
+bool GPU::IsShuttingDown() const {
+    return impl->system.IsShuttingDown();
+}
+
+std::array<f32, 2> GPU::FrameWarpStick() const {
+    if (IsShuttingDown()) {
+        return {};
+    }
+    const auto& hid = impl->system.HIDCore();
+    const auto* pad = hid.GetEmulatedController(hid.GetFirstNpadId());
+    if (!pad || !pad->IsConnected()) {
+        return {};
+    }
+    const auto stick = pad->GetSticks().right;
+    return {stick.x / 32767.0f, stick.y / 32767.0f};
 }
 
 void GPU::NotifyShutdown() {

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,7 +20,7 @@ namespace Loader {
 
 /// Loads a NUP (NX Package) container: loose ExeFS/RomFS trees for a base
 /// program plus its updates in one file. The newest update package is layered
-/// over the base; add-on content packages are recognized but not yet mounted.
+/// over the base. Matching add-on content is mounted for this process.
 class AppLoader_NUP final : public AppLoader {
 public:
     explicit AppLoader_NUP(FileSys::VirtualFile file_);
@@ -49,7 +50,13 @@ public:
     ResultStatus ReadIcon(std::vector<u8>& buffer) override;
     ResultStatus ReadTitle(std::string& title) override;
     ResultStatus ReadControlData(FileSys::NACP& control) override;
+    ResultStatus ReadDisplayVersion(std::string& version) override;
     ResultStatus ReadNSOModules(Modules& modules) override;
+
+    [[nodiscard]] u64 GetAddonBaseId() const;
+    [[nodiscard]] const std::map<u64, FileSys::VirtualFile>& GetAddonRomFS() const {
+        return addon_romfs;
+    }
 
 private:
     std::unique_ptr<FileSys::NupContainer> nup;
@@ -57,6 +64,7 @@ private:
 
     std::unique_ptr<FileSys::NACP> nacp_file;
     FileSys::VirtualFile icon_file;
+    std::map<u64, FileSys::VirtualFile> addon_romfs;
     u64 base_title_id{};
     std::string display_title;
     std::string display_version;

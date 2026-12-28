@@ -31,7 +31,17 @@ nvhost_ctrl::nvhost_ctrl(Core::System& system_, EventInterface& events_interface
       syncpoint_manager{core_.GetSyncpointManager()} {}
 
 nvhost_ctrl::~nvhost_ctrl() {
+    // A wait still registered on Host1x's syncpoint manager would run after this device is gone,
+    // writing its event's status and signalling its freed KEvent. The syncpoint can still be
+    // incremented: by the GPU's fencing thread and by Host1x's device lists (Nvdec, Vic), which
+    // outlive nvdrv at shutdown, and by anything at all when the guest closes this device during
+    // play. Deregistering returns once an action already running has finished.
+    auto& host1x_syncpoint_manager = system.Host1x().GetSyncpointManager();
     for (auto& event : events) {
+        if (event.wait_handle != 0) {
+            host1x_syncpoint_manager.DeregisterHostAction(event.assigned_syncpt, event.wait_handle);
+            event.wait_handle = {};
+        }
         if (!event.registered) {
             continue;
         }
@@ -97,10 +107,14 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
     LOG_DEBUG(Service_NVDRV, "syncpt_id={}, threshold={}, timeout={}, is_allocation={}",
               params.fence.id, params.fence.value, params.timeout, is_allocation);
 
+    // For a wait on a given slot, the guest's value names the slot. It is checked before it
+    // indexes the events, and the write takes the events lock like every other use of fails.
+    // The lock taken below is released before this runs.
     bool must_unmark_fail = !is_allocation;
     const u32 event_id = params.value.raw;
     SCOPE_EXIT {
-        if (must_unmark_fail) {
+        if (must_unmark_fail && event_id < MaxNvEvents) {
+            auto lock = NvEventsLock();
             events[event_id].fails = 0;
         }
     };
@@ -149,28 +163,38 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
 
     must_unmark_fail = false;
 
+    // After more than two cleared waits on a slot, the wait is made here, with the application
+    // stalled, until the value is reached. That can be never: a fence whose increments were
+    // dropped or a GPU hang. It gives up when emulation shuts down, so service close no longer
+    // hangs waiting for it.
+    enum class Escalated { No, Reached, Stopped };
     const auto check_failing = [&]() {
-        if (events[slot].fails > 2) {
-            {
-                auto lk = system.StallApplication();
-                const auto stall_begin = std::chrono::steady_clock::now();
-                host1x_syncpoint_manager.WaitHost(fence_id, target_value);
-                system.UnstallApplication();
-                // The whole game holds here: a long one is a freeze to players.
-                const double stall_ms = std::chrono::duration<double, std::milli>(
-                                            std::chrono::steady_clock::now() - stall_begin)
-                                            .count();
-                if (stall_ms >= 100.0) {
-                    LOG_WARNING(Service_NVDRV,
-                                "Game stalled {:.0f} ms waiting for syncpoint {} to reach {} "
-                                "(a wait that failed 3 times)",
-                                stall_ms, fence_id, target_value);
-                }
-            }
-            params.value.raw = target_value;
-            return true;
+        if (events[slot].fails <= 2) {
+            return Escalated::No;
         }
-        return false;
+        const auto stall_begin = std::chrono::steady_clock::now();
+        const bool reached = WaitHostStalled(
+            host1x_syncpoint_manager, fence_id, target_value,
+            [this] { return system.IsShuttingDown(); },
+            [this] { return system.StallApplication(); },
+            [this] { system.UnstallApplication(); });
+        const double stall_ms = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - stall_begin)
+                                    .count();
+        if (!reached) {
+            LOG_WARNING(Service_NVDRV,
+                        "Escalated wait for syncpt_id={} threshold={} stopped before the value",
+                        fence_id, target_value);
+            return Escalated::Stopped;
+        }
+        if (stall_ms >= 100.0) {
+            LOG_WARNING(Service_NVDRV,
+                        "Game stalled {:.0f} ms waiting for syncpoint {} to reach {} "
+                        "(a wait that failed 3 times)",
+                        stall_ms, fence_id, target_value);
+        }
+        params.value.raw = target_value;
+        return Escalated::Reached;
     };
 
     if (slot >= MaxNvEvents) {
@@ -178,7 +202,7 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
     }
 
     if (params.timeout == 0) {
-        if (check_failing()) {
+        if (check_failing() == Escalated::Reached) {
             events[slot].fails = 0;
             return NvResult::Success;
         }
@@ -195,9 +219,15 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
         return NvResult::BadParameter;
     }
 
-    if (check_failing()) {
+    switch (check_failing()) {
+    case Escalated::Reached:
         event.fails = 0;
         return NvResult::Success;
+    case Escalated::Stopped:
+        // Shutting down: no new wait is registered.
+        return NvResult::Timeout;
+    case Escalated::No:
+        break;
     }
 
     params.value.raw = 0;

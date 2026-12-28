@@ -52,6 +52,8 @@ sl::DLSSMode ModeFor(Settings::NvidiaDlssQuality mode) {
     switch (mode) {
     case Quality::Native:
         return sl::DLSSMode::eDLAA;
+    case Quality::UltraQuality:
+        return sl::DLSSMode::eUltraQuality;
     case Quality::Quality:
         return sl::DLSSMode::eMaxQuality;
     case Quality::Balanced:
@@ -488,7 +490,8 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
                     // 2026-11-18; Ultra Performance should take exactly 3x).
                     std::string ranges;
                     for (const auto mode :
-                         {Settings::NvidiaDlssQuality::Quality, Settings::NvidiaDlssQuality::Balanced,
+                         {Settings::NvidiaDlssQuality::UltraQuality,
+                          Settings::NvidiaDlssQuality::Quality, Settings::NvidiaDlssQuality::Balanced,
                           Settings::NvidiaDlssQuality::Performance,
                           Settings::NvidiaDlssQuality::UltraPerformance}) {
                         auto probe = options;
@@ -529,7 +532,7 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
                 return api_result == sl::Result::eOk;
             },
             [&] {
-                api_result = api.get_new_frame_token(frame, &index);
+                api_result = Streamline::GetRenderToken(frame, index);
                 return api_result == sl::Result::eOk && frame;
             },
             [&] {

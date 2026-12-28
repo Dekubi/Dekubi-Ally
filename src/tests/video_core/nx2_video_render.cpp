@@ -78,6 +78,21 @@ std::vector<u8> Reference(const Nx2Picture& picture, u32 width, u32 height, u32 
                       planes.data(), strides.data()) == static_cast<int>(height));
     return bytes;
 }
+// The resized cases use even NV12 geometry; row padding is unspecified.
+bool ActiveRowsEqual(const std::vector<u8>& a, const std::vector<u8>& b, u32 width,
+                     u32 height, u32 pitch) {
+    if (width > pitch || a.size() < pitch * (height + height / 2) ||
+        b.size() < pitch * (height + height / 2)) {
+        return false;
+    }
+    for (u32 row = 0; row < height + height / 2; ++row) {
+        if (!std::equal(a.begin() + row * pitch, a.begin() + row * pitch + width,
+                        b.begin() + row * pitch)) {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 TEST_CASE("NX2 video interleaves planar chroma and copies complete odd NV12 rows",
@@ -145,16 +160,19 @@ TEST_CASE("NX2 video refreshes cached scaler ranges from full to limited and bac
     for (const AVColorRange range : {AVCOL_RANGE_JPEG, AVCOL_RANGE_MPEG, AVCOL_RANGE_JPEG}) {
         picture.frame->GetFrame()->color_range = range;
         const auto expected = Reference(picture, width, height, pitch);
-        std::vector<u8> actual(expected.size(), 0xcd);
+        std::vector<u8> actual(expected.size() + 32, 0xcd);
         decoder.Render(picture, Nx2PictureFormat::Nv12, width, height, pitch, pitch * height,
-                       actual);
-        REQUIRE(actual == expected);
+                       std::span<u8>{actual}.first(expected.size()));
+        REQUIRE(std::all_of(actual.begin() + expected.size(), actual.end(),
+                            [](u8 byte) { return byte == 0xcd; }));
+        INFO("range=" << static_cast<int>(range));
+        REQUIRE(ActiveRowsEqual(actual, expected, width, height, pitch));
         if (first_full.empty()) {
             first_full = actual;
         } else if (range == AVCOL_RANGE_MPEG) {
-            REQUIRE(actual != first_full);
+            REQUIRE(!ActiveRowsEqual(actual, first_full, width, height, pitch));
         } else {
-            REQUIRE(actual == first_full);
+            REQUIRE(ActiveRowsEqual(actual, first_full, width, height, pitch));
         }
     }
 }
@@ -205,15 +223,19 @@ TEST_CASE("NX2 full-range NV12 preserves same-size chroma and converts resized f
     for (const AVColorRange range : {AVCOL_RANGE_JPEG, AVCOL_RANGE_MPEG, AVCOL_RANGE_JPEG}) {
         frame->color_range = range;
         expected = Reference(picture, 8, 8, pitch);
-        actual.assign(expected.size(), 0xcd);
-        decoder.Render(picture, Nx2PictureFormat::Nv12, 8, 8, pitch, pitch * 8, actual);
-        REQUIRE(actual == expected);
+        actual.assign(expected.size() + 32, 0xcd);
+        decoder.Render(picture, Nx2PictureFormat::Nv12, 8, 8, pitch, pitch * 8,
+                       std::span<u8>{actual}.first(expected.size()));
+        REQUIRE(std::all_of(actual.begin() + expected.size(), actual.end(),
+                            [](u8 byte) { return byte == 0xcd; }));
+        INFO("range=" << static_cast<int>(range));
+        REQUIRE(ActiveRowsEqual(actual, expected, 8, 8, pitch));
         if (first_full.empty()) {
             first_full = actual;
         } else if (range == AVCOL_RANGE_MPEG) {
-            REQUIRE(actual != first_full);
+            REQUIRE(!ActiveRowsEqual(actual, first_full, 8, 8, pitch));
         } else {
-            REQUIRE(actual == first_full);
+            REQUIRE(ActiveRowsEqual(actual, first_full, 8, 8, pitch));
         }
     }
 }

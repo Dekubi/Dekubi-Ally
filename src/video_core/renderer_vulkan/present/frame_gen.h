@@ -29,6 +29,7 @@ public:
     [[nodiscard]] size_t WantedGenerations(size_t capacity);
 
     [[nodiscard]] size_t GeneratedFrameCount() const;
+    void SuspendInterpolation();
 
     void GenerateInto(const Device& device, Frame* destination, size_t generation);
 

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "common/common_types.h"
+#include "video_core/query_cache/stable_slots.h"
 
 namespace VideoCommon {
 
@@ -67,7 +68,7 @@ public:
 template <typename BankType>
 class BankPool {
 private:
-    std::deque<BankType> bank_pool;
+    StableSlots<BankType> bank_pool;
     std::deque<size_t> bank_indices;
 
 public:

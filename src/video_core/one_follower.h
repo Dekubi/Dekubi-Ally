@@ -748,14 +748,15 @@ void FlushCarried() noexcept;
 [[nodiscard]] bool DryReleaseOn() noexcept;
 /// FRITCHII_ONEF_SEM_E (with POST_FENCE on; refreshes g_sem_e): fable_b 19.4, 19.6, 20.3.
 [[nodiscard]] bool SemOnE() noexcept;
-/// FRITCHII_ONEF_SIGNAL_ON_R (with SEM_E on): SEM_E's guest-visible signals happen at R's played
-/// place (payload writes on R in posted ops, sync points signalled by R, SignalFence lent). E.
+/// E: keep guest-visible signals on R while earlier report landings are outstanding.
+/// FRITCHII_ONEF_SIGNAL_ON_R forces this ordering even when R has caught up.
 [[nodiscard]] bool SignalOnR() noexcept;
 /// E: a signal SEM_E would have made on E went to R instead (the fence decisions line).
 void CountSignalOnR() noexcept;
 /// E, right after the PushOp of an op that writes the report at `device` on R: E's reads of its
 /// page wait until R played that op (13.0's landing pages, keyed to the op itself).
 void NoteReportLandsAtLastPush(u64 device) noexcept;
+void NoteLandingAtLastPush() noexcept;
 /// FRITCHII_ONEF_SOFT_RELEASE_E: a non-forced ReleaseFences is answered on E.
 [[nodiscard]] bool SoftReleaseOnE() noexcept;
 /// FRITCHII_ONEF_POST_IDLE (with POST_FENCE on): WaitForIdle posted.

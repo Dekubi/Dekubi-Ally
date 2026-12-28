@@ -16,19 +16,28 @@ constexpr u64 Texels(u64 width, u64 height, u64 depth = 1, u64 layers = 1) {
 TEST_CASE("A texture cache image that does not fit fails instead of going unbacked",
           "[video_core][vulkan][unbacked_fallback]") {
     // The 1280x720 render target an 8 GB RX 6650 XT ran out of memory for in Ocarina of Time.
-    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Texels(1280, 720), true));
-    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Texels(1024, 1024), true));
-    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Vulkan::MaxBackedImageTexels, true));
+    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Texels(1280, 720), Vulkan::MaxBackedImageBytes + 1, true));
+    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Texels(1024, 1024), Vulkan::MaxBackedImageBytes + 1, true));
+    REQUIRE_FALSE(Vulkan::UsesUnbackedFallback(Vulkan::MaxBackedImageTexels, Vulkan::MaxBackedImageBytes + 1, true));
 }
 
 TEST_CASE("An image too large to back stays unbacked", "[video_core][vulkan][unbacked_fallback]") {
     // Title 1's sparse virtual texture array: 8192x8192, 68 layers.
-    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(8192, 8192, 1, 68), true));
-    REQUIRE(Vulkan::UsesUnbackedFallback(Vulkan::MaxBackedImageTexels + 1, true));
+    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(8192, 8192, 1, 68), Vulkan::MaxBackedImageBytes + 1, true));
+    REQUIRE(Vulkan::UsesUnbackedFallback(Vulkan::MaxBackedImageTexels + 1, Vulkan::MaxBackedImageBytes + 1, true));
 }
 
 TEST_CASE("A caller that cannot fail still gets an unbacked image",
           "[video_core][vulkan][unbacked_fallback]") {
-    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(1280, 720), false));
-    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(8192, 8192, 1, 68), false));
+    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(1280, 720), 0, false));
+    REQUIRE(Vulkan::UsesUnbackedFallback(Texels(8192, 8192, 1, 68), 0, false));
+}
+
+TEST_CASE("Compressed Metroid Prime 4 light volumes fit the byte budget",
+          "[video_core][vulkan][unbacked_fallback]") {
+    constexpr auto volume = Texels(1408, 256, 1008);
+    STATIC_REQUIRE(volume > Vulkan::MaxBackedImageTexels);
+    CHECK_FALSE(Vulkan::UsesUnbackedFallback(volume, volume / 2, true));
+    CHECK_FALSE(Vulkan::UsesUnbackedFallback(volume, volume, true));
+    CHECK_FALSE(Vulkan::UsesUnbackedFallback(volume, Vulkan::MaxBackedImageBytes, true));
 }

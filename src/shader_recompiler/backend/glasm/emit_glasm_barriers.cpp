@@ -21,4 +21,16 @@ void EmitDeviceMemoryBarrier(EmitContext& ctx) {
     ctx.Add("MEMBAR;");
 }
 
+void EmitWarpSharedMemoryBarrier(EmitContext& ctx) {
+    ctx.Add("MEMBAR.CTA;");
+}
+
+void EmitBarrierVoteInit(EmitContext&) {}
+
+void EmitBarrierVote(EmitContext&) {}
+
+void EmitVotedBarrier(EmitContext& ctx) {
+    EmitWorkgroupMemoryBarrier(ctx);
+}
+
 } // namespace Shader::Backend::GLASM

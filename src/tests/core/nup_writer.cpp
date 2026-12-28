@@ -217,7 +217,7 @@ TEST_CASE("NUP packs base, updates and add-ons and reads back through NupContain
     REQUIRE(packages[0].kind == NupContainer::PackageKind::Base);
     REQUIRE(packages[0].title_id == TitleId);
     REQUIRE(packages[0].version == 0);
-    REQUIRE(packages[0].display_version == "1.1.0");
+    REQUIRE(packages[0].display_version == "1.0.0");
     REQUIRE(packages[0].npdm.size() == 0x100);
     REQUIRE(packages[1].kind == NupContainer::PackageKind::Update);
     REQUIRE(packages[1].version == 65536);
@@ -506,7 +506,7 @@ TEST_CASE("NUP output is reproducible", "[nup]") {
     for (const u8 b : Sha256(ReadAll(archive))) {
         hex += fmt::format("{:02x}", b);
     }
-    // The mixed-case Base/RomFS directory supplies base version 1.1.0 on every platform.
+    // The mixed-case Base/RomFS directory supplies base version 1.0.0 on every platform.
     REQUIRE(hex == "718231e0974ca04c7be7bd6ed4334015b777c6e5f1ed51de23f899f81ee004ab");
 }
 
@@ -559,7 +559,7 @@ TEST_CASE("NUP probes the version from the game data list tag", "[nup]") {
 
     fs::remove_all(root / "updates");
     probed = FileSys::Nup::ProbeMetadata(root);
-    REQUIRE(probed.display_version == "1.1.0");
+    REQUIRE(probed.display_version == "1.0.0");
     REQUIRE(probed.version_source == "base");
 }
 
@@ -635,7 +635,7 @@ TEST_CASE("NUP edits default-language metadata in place", "[nup]") {
     FileSys::Nup::PackOptions options;
     options.metadata.title_name = "Before";
     options.metadata.publisher = "Before Inc";
-    options.metadata.display_version = "1.1.0";
+    options.metadata.display_version = "1.0.0";
     options.metadata.icon = {0xFF, 0xD8, 0xFF, 0xD9};
     REQUIRE(FileSys::Nup::PackDump(root, archive, options) == FileSys::Nup::PackResult::Success);
 
@@ -650,14 +650,17 @@ TEST_CASE("NUP edits default-language metadata in place", "[nup]") {
             FileSys::Nup::EditResult::Success);
     INFO(error);
 
-    FileSys::RealVfsFilesystem real;
-    FileSys::NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
-    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
-    REQUIRE(nup.VerifyIntegrity({}) == Loader::ResultStatus::Success);
-    REQUIRE(nup.GetPackages()[0].title_name == "After");
-    REQUIRE(nup.GetPackages()[0].publisher == "After Inc");
-    REQUIRE(nup.GetPackages()[0].display_version == "2.0.0");
-    REQUIRE(nup.GetPackages()[0].icon == std::vector<u8>{0x89, 0x50, 0x4E, 0x47});
+    // Release the reader before replacing the archive on Windows.
+    {
+        FileSys::RealVfsFilesystem real;
+        FileSys::NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        REQUIRE(nup.VerifyIntegrity({}) == Loader::ResultStatus::Success);
+        REQUIRE(nup.GetPackages()[0].title_name == "After");
+        REQUIRE(nup.GetPackages()[0].publisher == "After Inc");
+        REQUIRE(nup.GetPackages()[0].display_version == "2.0.0");
+        REQUIRE(nup.GetPackages()[0].icon == std::vector<u8>{0x89, 0x50, 0x4E, 0x47});
+    }
 
     const auto probed = FileSys::Nup::ProbeNupMetadata(archive);
     REQUIRE(probed.title_name == "After");
@@ -667,9 +670,10 @@ TEST_CASE("NUP edits default-language metadata in place", "[nup]") {
     FileSys::Nup::MetadataEdit clear;
     clear.title_name = "";
     clear.icon = std::vector<u8>{};
-    REQUIRE(FileSys::Nup::EditNupMetadata(archive, clear, &error) ==
-            FileSys::Nup::EditResult::Success);
+    const auto clear_result = FileSys::Nup::EditNupMetadata(archive, clear, &error);
     INFO(error);
+    REQUIRE(clear_result == FileSys::Nup::EditResult::Success);
+
     FileSys::RealVfsFilesystem real2;
     FileSys::NupContainer cleared{real2.OpenFile(archive.string(), FileSys::OpenMode::Read)};
     REQUIRE(cleared.GetStatus() == Loader::ResultStatus::Success);

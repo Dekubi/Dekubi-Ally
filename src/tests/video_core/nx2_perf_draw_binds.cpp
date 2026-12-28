@@ -21,14 +21,14 @@
 
 namespace {
 
-// UsageTracker::Track before the full-page run (Nx2Perf off).
-class OldUsageTracker {
+// Simple full-page reference with byte-range-aware partial pages.
+class ReferenceUsageTracker {
     static constexpr size_t BUFFER_BYTES_PER_BITSHIFT = 6;
     static constexpr size_t BUFFER_PAGE_SHIFT = 6 + BUFFER_BYTES_PER_BITSHIFT;
     static constexpr size_t BUFFER_PAGE_BYTES = 1 << BUFFER_PAGE_SHIFT;
 
 public:
-    explicit OldUsageTracker(size_t size) : pages((size >> BUFFER_PAGE_SHIFT) + 1, 0ULL) {}
+    explicit ReferenceUsageTracker(size_t size) : pages((size >> BUFFER_PAGE_SHIFT) + 1, 0ULL) {}
 
     void Reset() noexcept {
         std::ranges::fill(pages, 0ULL);
@@ -63,11 +63,15 @@ public:
 
 private:
     void TrackPage(u64 page, u64 offset, u64 size) noexcept {
-        const size_t offset_in_page = offset % BUFFER_PAGE_BYTES;
-        const size_t first_bit = offset_in_page >> BUFFER_BYTES_PER_BITSHIFT;
-        const size_t num_bits = std::min<size_t>(size, BUFFER_PAGE_BYTES) >> BUFFER_BYTES_PER_BITSHIFT;
-        const size_t mask = ~u64{0} >> (64 - num_bits);
-        pages[page] |= (~u64{0} & mask) << first_bit;
+        if (size == 0) {
+            return;
+        }
+        constexpr u64 bytes_per_bit = u64{1} << BUFFER_BYTES_PER_BITSHIFT;
+        const u64 start = offset % BUFFER_PAGE_BYTES;
+        const u64 end = std::min<u64>(BUFFER_PAGE_BYTES, start + std::min<u64>(size, BUFFER_PAGE_BYTES));
+        for (u64 bit = start / bytes_per_bit; bit * bytes_per_bit < end; ++bit) {
+            pages[page] |= u64{1} << bit;
+        }
     }
 
     std::array<std::pair<u64, u64>, 4> recent{{{~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}, {~u64{0}, 0}}};
@@ -152,7 +156,7 @@ TEST_CASE("Nx2Perf draw-binds: usage survives slot relocation and reset", "[vide
     REQUIRE(std::ranges::equal(slots[id].Pages(), before));
     slots[id].Reset();
     REQUIRE(std::ranges::all_of(slots[id].Pages(), [](u64 word) { return word == 0; }));
-    OldUsageTracker old{size};
+    ReferenceUsageTracker old{size};
     for (u64 i = 0; i < 8; ++i) {
         slots[id].Track(i * PAGE, 2 * WORD + 64);
         old.Track(i * PAGE, 2 * WORD + 64);
@@ -195,12 +199,12 @@ TEST_CASE("Nx2Perf draw-binds: clean words survive manager pool growth", "[video
     REQUIRE(DirtyUpload(*dirty, BASE, 65 * MANAGER).empty());
 }
 
-TEST_CASE("Nx2Perf draw-binds: UsageTracker run matches the old Track", "[video_core]") {
+TEST_CASE("Nx2Perf draw-binds: UsageTracker run matches a reference Track", "[video_core]") {
     REQUIRE(VideoCommon::Nx2Perf::Enabled());
     constexpr u64 buffer_size = 24ULL << 20;
     std::mt19937_64 rng{0x0400486024DEC000ULL};
     VideoCommon::UsageTracker tracker{buffer_size};
-    OldUsageTracker old{buffer_size};
+    ReferenceUsageTracker old{buffer_size};
     const auto random_range = [&]() -> std::pair<u64, u64> {
         static constexpr u64 sizes[] = {16, 64, 100, 256, 4096, 6000, 65536, 1ULL << 20, 8ULL << 20};
         const u64 size = sizes[rng() % std::size(sizes)] + (rng() % 2 == 0 ? 0 : rng() % 8192);

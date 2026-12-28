@@ -36,6 +36,10 @@ void RomFSFactory::SetPackedUpdate(VirtualFile update_raw_file) {
     packed_update_raw = std::move(update_raw_file);
 }
 
+void RomFSFactory::SetAddonRomFS(const std::map<u64, VirtualFile>& addons) {
+    addon_romfs = addons;
+}
+
 VirtualFile RomFSFactory::OpenCurrentProcess(u64 current_process_title_id) const {
     const auto type = ContentRecordType::Program;
     if (!updatable) {
@@ -72,6 +76,11 @@ VirtualFile RomFSFactory::OpenPatchedRomFSWithProgramIndex(u64 title_id, u8 prog
 }
 
 VirtualFile RomFSFactory::Open(u64 title_id, StorageId storage, ContentRecordType type) const {
+    if (type == ContentRecordType::Data) {
+        if (const auto it = addon_romfs.find(title_id); it != addon_romfs.end()) {
+            return it->second;
+        }
+    }
     const std::shared_ptr<NCA> res = GetEntry(title_id, storage, type);
     if (res == nullptr) {
         return nullptr;

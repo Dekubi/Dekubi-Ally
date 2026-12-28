@@ -9,14 +9,72 @@
 #include <cstring>
 
 #include "core/core.h"
+#include "core/hle/kernel/k_event.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/ipc_helpers.h"
+#include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/prepo/prepo.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/service.h"
 #include "core/reporter.h"
 
 namespace Service::PlayReport {
+
+// prepo:u 10500 async stub adapted from Eglantine NX2 (Eden).
+class IAsyncContext final : public ServiceFramework<IAsyncContext> {
+public:
+    explicit IAsyncContext(Core::System& system_)
+        : ServiceFramework{system_, "prepo:IAsyncContext"},
+          service_context{system_, "prepo:IAsyncContext"} {
+        // clang-format off
+        static const FunctionInfo functions[] = {
+            {0, &IAsyncContext::GetSystemEvent, "GetSystemEvent"},
+            {1, &IAsyncContext::Cancel, "Cancel"},
+            {2, &IAsyncContext::Done, "GetResult"},
+            {3, &IAsyncContext::Done, "GetResult"},
+        };
+        // clang-format on
+        RegisterHandlers(functions);
+
+        completion_event = service_context.CreateEvent("prepo:IAsyncContext:CompletionEvent");
+        if (completion_event) {
+            completion_event->Signal(system.Kernel());
+        }
+    }
+
+    bool HasEvent() const {
+        return completion_event != nullptr;
+    }
+
+    ~IAsyncContext() override {
+        service_context.CloseEvent(completion_event);
+    }
+
+private:
+    void GetSystemEvent(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "called");
+        IPC::ResponseBuilder rb{ctx, 2, 1};
+        rb.Push(ResultSuccess);
+        rb.PushCopyObjects(ctx, completion_event->GetReadableEvent());
+    }
+
+    void Cancel(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "called");
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(ResultSuccess);
+    }
+
+    void Done(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "called");
+        IPC::ResponseBuilder rb{ctx, 3};
+        rb.Push(ResultSuccess);
+        rb.Push<u32>(1);
+    }
+
+    KernelHelpers::ServiceContext service_context;
+    Kernel::KEvent* completion_event{};
+};
 
 class PlayReport final : public ServiceFramework<PlayReport> {
 public:
@@ -34,6 +92,7 @@ public:
             {10200, &PlayReport::RequestImmediateTransmission, "RequestImmediateTransmission"},
             {10300, &PlayReport::GetTransmissionStatus, "GetTransmissionStatus"},
             {10400, &PlayReport::GetSystemSessionId, "GetSystemSessionId"},
+            {10500, &PlayReport::Unknown10500, "Unknown10500"},
             {20100, &PlayReport::SaveSystemReportOld, "SaveSystemReport"},
             {20101, &PlayReport::SaveSystemReportWithUserOld, "SaveSystemReportWithUser"},
             {20102, &PlayReport::SaveSystemReport, "SaveSystemReport"},
@@ -128,6 +187,20 @@ private:
         IPC::ResponseBuilder rb{ctx, 4};
         rb.Push(ResultSuccess);
         rb.Push(system_session_id);
+    }
+
+    void Unknown10500(HLERequestContext& ctx) {
+        LOG_DEBUG(Service_PREPO, "(STUBBED) called");
+
+        auto context = std::make_shared<IAsyncContext>(system);
+        if (!context->HasEvent()) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
+        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        rb.Push(ResultSuccess);
+        rb.PushIpcInterface(ctx, std::move(context));
     }
 
     void SaveSystemReportOld(HLERequestContext& ctx) {

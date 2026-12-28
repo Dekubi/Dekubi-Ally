@@ -32,6 +32,7 @@
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/link_stats.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_query_copy.h"
 #include "video_core/one_follower.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -1067,7 +1068,7 @@ private:
 
     void ReserveBank() {
         current_bank_id =
-            bank_pool.ReserveBank([this](std::deque<SamplesQueryBank>& queue, size_t index) {
+            bank_pool.ReserveBank([this](auto& queue, size_t index) {
                 queue.emplace_back(device, scheduler, index);
             });
         if (current_bank) {
@@ -1667,7 +1668,7 @@ private:
     std::pair<size_t, size_t> ProduceCounterBuffer(size_t slot_index) {
         if (current_bank == nullptr || current_bank->IsClosed()) {
             current_bank_id =
-                bank_pool.ReserveBank([this](std::deque<TFBQueryBank>& queue, size_t index) {
+                bank_pool.ReserveBank([this](auto& queue, size_t index) {
                     queue.emplace_back(scheduler, memory_allocator, index);
                 });
             current_bank = &bank_pool.GetBank(current_bank_id);
@@ -2521,7 +2522,10 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     impl->scheduler.Record([src_buffer, dst_buffers = std::move(impl->buffers_to_upload_to), vk_copies = std::move(impl->copies_setup)](vk::CommandBuffer cmdbuf) {
         size_t size = dst_buffers.size();
         for (size_t i = 0; i < size; i++) {
-            cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, vk_copies[i]);
+            const auto copies = NonOverlappingQueryCopies(vk_copies[i]);
+            if (!copies.empty()) {
+                cmdbuf.CopyBuffer(src_buffer, dst_buffers[i].first, copies);
+            }
         }
     });
 }

@@ -63,7 +63,8 @@ namespace
         int ret = inflate(&stream, Z_FINISH);
         inflateEnd(&stream);
 
-        if (ret != Z_STREAM_END && ret != Z_OK) {
+        if (ret != Z_STREAM_END || stream.total_out == 0 ||
+            stream.total_out % sizeof(LanguageEntry) != 0) {
             return false;
         }
 
@@ -74,11 +75,13 @@ namespace
 } // namespace
 
 std::string LanguageEntry::GetApplicationName() const {
-    return Common::StringFromFixedZeroTerminatedBuffer(application_name.data(), application_name.size());
+    return Common::StringFromFixedZeroTerminatedBuffer(
+        {application_name.data(), application_name.size()}, application_name.size());
 }
 
 std::string LanguageEntry::GetDeveloperName() const {
-    return Common::StringFromFixedZeroTerminatedBuffer(developer_name.data(), developer_name.size());
+    return Common::StringFromFixedZeroTerminatedBuffer(
+        {developer_name.data(), developer_name.size()}, developer_name.size());
 }
 
 NACP::NACP() = default;
@@ -88,6 +91,9 @@ NACP::NACP(VirtualFile file)
     file->ReadObject(&raw);
     if (raw.titles_data_format == TitleDataFormat::Compressed) {
         const u16 compressed_size = raw.language_entries.compressed_data.buffer_size;
+        if (compressed_size > sizeof(raw.language_entries.compressed_data.buffer)) {
+            return;
+        }
         std::span<const u8> compressed_payload{raw.language_entries.compressed_data.buffer,
                                                compressed_size};
 
@@ -181,8 +187,8 @@ u64 NACP::GetDLCBaseTitleId() const {
 }
 
 std::string NACP::GetVersionString() const {
-    return Common::StringFromFixedZeroTerminatedBuffer(raw.version_string.data(),
-                                                       raw.version_string.size());
+    return Common::StringFromFixedZeroTerminatedBuffer(
+        {raw.version_string.data(), raw.version_string.size()}, raw.version_string.size());
 }
 
 u64 NACP::GetDefaultNormalSaveSize() const {

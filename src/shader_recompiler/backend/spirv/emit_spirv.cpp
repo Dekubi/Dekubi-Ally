@@ -661,8 +661,31 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
 
 std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings) {
     const std::optional<u32> tensor_scratch_word{ReserveCooperativeHmmaScratch(profile, program)};
-    EmitContext ctx{profile, runtime_info, program, bindings};
+    const bool cooperative_hmma{tensor_scratch_word.has_value() ||
+                                UsesCooperativeHmma(profile, program)};
+    EmitContext ctx{profile, runtime_info, program, bindings, cooperative_hmma};
     ctx.tensor_scratch_word = tensor_scratch_word;
+    if (tensor_scratch_word && !profile.support_cooperative_hmma_8x8x8) {
+        ctx.hmma_chained_results =
+            FindChainedHmmaResults(program, profile.has_broken_cooperative_hmma_chains);
+        if (profile.support_cooperative_hmma_16x16x16) {
+            ctx.hmma_pairs = FindHmmaPairs(program, ctx.hmma_chained_results);
+            for (const auto& [first, second] : ctx.hmma_pairs) {
+                ctx.hmma_pair_seconds.insert(second);
+            }
+        }
+        ctx.hmma_operand_sources = FindHmmaOperandSources(program, ctx.hmma_pairs);
+        if (!HmmaEmissionOrderHolds(program, ctx.hmma_chained_results, ctx.hmma_pairs,
+                                    ctx.hmma_operand_sources)) {
+            LOG_WARNING(Shader_SPIRV,
+                        "HMMA matrix reuse would precede its source; shader keeps the plain "
+                        "cooperative path");
+            ctx.hmma_chained_results.clear();
+            ctx.hmma_pairs.clear();
+            ctx.hmma_pair_seconds.clear();
+            ctx.hmma_operand_sources.clear();
+        }
+    }
     DefineSoftwareMatrixFunctions(ctx, program);
     const Id main{DefineMain(ctx, program)};
     DefineEntryPoint(program, ctx, main);

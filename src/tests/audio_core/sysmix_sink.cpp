@@ -140,7 +140,7 @@ TEST_CASE("sysmix sink publishes samples before concurrently consumed metadata",
     REQUIRE(stream.GetQueueSize() == 0);
 }
 
-TEST_CASE("legacy output and renderer sinks preserve FIFO volume and repeated-frame underrun", "[sysmix_sink]") {
+TEST_CASE("legacy output and renderer sinks preserve FIFO volume and faded underrun concealment", "[sysmix_sink]") {
     SysmixTests::Context context;
     for (const auto type : {AudioCore::Sink::StreamType::Out, AudioCore::Sink::StreamType::Render}) {
         auto owned_stream = std::make_unique<SysmixTests::Stream>(context.system, type, 2, true);
@@ -160,6 +160,7 @@ TEST_CASE("legacy output and renderer sinks preserve FIFO volume and repeated-fr
         REQUIRE(std::ranges::all_of(output, [](s16 value) { return value == -2000; }));
         REQUIRE(stream.GetQueueSize() == 0);
         stream.ProcessAudioOutAndRender(output, 240);
-        REQUIRE(std::ranges::all_of(output, [](s16 value) { return value == -2000; }));
+        REQUIRE(std::ranges::all_of(output, [](s16 value) { return value <= 0 && value >= -2000; }));
+        REQUIRE(output.back() > output.front());
     }
 }

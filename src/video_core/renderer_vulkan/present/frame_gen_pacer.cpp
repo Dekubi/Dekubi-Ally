@@ -21,6 +21,8 @@
 #include <xell/xell.h>
 #endif
 
+#include "video_core/vulkan_common/vendor_module.h"
+
 namespace Vulkan {
 
 namespace {
@@ -55,7 +57,7 @@ struct XellRuntime {
                 if (!std::filesystem::exists(path, ec)) {
                     continue;
                 }
-                HMODULE mod = LoadLibraryW(path.c_str());
+                HMODULE mod = VendorModule::Load(path, VendorModule::Publisher::Intel);
                 if (!mod) {
                     continue;
                 }

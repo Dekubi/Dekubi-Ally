@@ -1,6 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <cstdlib>
+#include <utility>
+#include "common/logging.h"
+#include "video_core/renderer_vulkan/present/temporal_pass.h"
+#include "video_core/host_shaders/pyramid_luma_comp_spv.h"
+#include "video_core/host_shaders/pyramid_flow_comp_spv.h"
+#include "video_core/host_shaders/pyramid_median_comp_spv.h"
 #include "video_core/renderer_vulkan/present/fsr3_frame_gen.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -35,7 +42,7 @@ VkImageMemoryBarrier MakeBarrier(VkImage image, VkAccessFlags src_access,
 void BarrierComputeWriteToRead(vk::CommandBuffer cmdbuf, VkImage image) {
     const auto barrier = MakeBarrier(image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                                      VK_IMAGE_LAYOUT_GENERAL,
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                     VK_IMAGE_LAYOUT_GENERAL);
     cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, {}, {}, barrier);
 }
@@ -58,10 +65,10 @@ void CopyImageToTwo(vk::CommandBuffer cmdbuf, VkImage source,
         MakeBarrier(source, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
-        MakeBarrier(dest_a, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
-        MakeBarrier(dest_b, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+        MakeBarrier(dest_a, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+        MakeBarrier(dest_b, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
     };
     cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -136,6 +143,7 @@ struct FlowPushConstants {
     float render_h;
     float search_radius;
     float block_size;
+    u32 synthesis;
 };
 
 struct InterpPushConstants {
@@ -145,6 +153,97 @@ struct InterpPushConstants {
     float render_h;
     float blend_factor;
     float flow_scale;
+    u32 synthesis;
+};
+
+static_assert(sizeof(InterpPushConstants) == 28 && sizeof(FlowPushConstants) == 28);
+
+// Keep the original median path unless the alternate optical-flow synthesis is requested.
+static u32 SynthesisMode() {
+    static const u32 selected = [] {
+        const char* mode = std::getenv("DEKUBI_FG_SYNTHESIS");
+        if (mode && (*mode >= '1' && *mode <= '3') && mode[1] == '\0') {
+            return static_cast<u32>(*mode - '0');
+        }
+        return u32{0};
+    }();
+    return selected;
+}
+
+// The donor matches blocks from old to new. Here the two luma inputs are reversed
+// so all interpolation backends retain the same current-to-previous convention.
+struct Fsr3FrameGen::Pyramid {
+    using Texture = Temporal::Texture;
+    Temporal::Pass luma;
+    std::array<Temporal::Pass, 3> passes;
+    Temporal::Pass median;
+    VkExtent2D grid;
+    std::array<Texture, 3> previous, current;
+    std::array<Texture, 3> raw;
+    std::array<Texture, 2> filtered;
+    bool first{true};
+
+    static bool Supported(const Device& device) {
+        if (!Temporal::Pass::Supported(device) || !device.IsStorageImageExtendedFormatsSupported())
+            return false;
+        for (const auto format : {VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT}) {
+            const auto flags = device.GetPhysical().GetFormatProperties(format).optimalTilingFeatures;
+            if (!(flags & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ||
+                !(flags & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return false;
+        }
+        return true;
+    }
+
+    Pyramid(const Device& device, MemoryAllocator& allocator, VkExtent2D size)
+        : luma{device, PYRAMID_LUMA_COMP_SPV, 1, 1, 16},
+          passes{{{device, PYRAMID_FLOW_COMP_SPV, 3, 1, 16, {16, 4, 2, 1, 2, 1, 0}},
+                  {device, PYRAMID_FLOW_COMP_SPV, 3, 1, 16, {4, 4, 3, 1, 1, 0, 1}},
+                  {device, PYRAMID_FLOW_COMP_SPV, 3, 1, 16, {2, 4, 8, 0, 1, 0, 0}}}},
+          median{device, PYRAMID_MEDIAN_COMP_SPV, 1, 1, 16},
+          grid{(size.width + 15) / 16, (size.height + 15) / 16} {
+        for (u32 i = 0; i < 3; ++i) {
+            previous[i] = Texture{device, allocator, size, VK_FORMAT_R16_SFLOAT};
+            current[i] = Texture{device, allocator, size, VK_FORMAT_R16_SFLOAT};
+            size = {(size.width + 3) / 4, (size.height + 3) / 4};
+            const auto blocks = i == 2 ? VkExtent2D{(grid.width + 1) / 2, (grid.height + 1) / 2}
+                                       : grid;
+            raw[i] = Texture{device, allocator, blocks, VK_FORMAT_R16G16_SFLOAT};
+            if (i) filtered[i - 1] = Texture{device, allocator, blocks, VK_FORMAT_R16G16_SFLOAT};
+        }
+    }
+
+    void Reduce(vk::CommandBuffer cmd, VkImageView view, std::array<Texture, 3>& levels) {
+        for (u32 i = 0; i < 3; ++i) {
+            auto& dst = levels[i];
+            dst.Discard(cmd);
+            const std::array<u32, 4> params{u32(i == 0), i == 0 ? 1u : 4u, 0, 0};
+            luma.Run(cmd, dst.size, params, {{view}}, {*dst.view});
+            view = *dst.view;
+        }
+    }
+
+    void Record(vk::CommandBuffer cmd, VkImageView history, VkImageView scene, VkImageView output) {
+        if (first) {
+            Reduce(cmd, history, previous);
+            first = false;
+        } else {
+            previous.swap(current);
+        }
+        Reduce(cmd, scene, current);
+        VkImageView candidate = *current[2].view; // Bound but unused on the coarsest level.
+        for (const u32 level : {2u, 1u, 0u}) {
+            auto& next = raw[level];
+            next.Discard(cmd);
+            const std::array<float, 4> params{static_cast<float>(1u << (2 * level)),
+                                              0.0001f, 0.003f, 0};
+            passes[level].Run(cmd, next.size, params,
+                              {{*current[level].view}, {*previous[level].view}, {candidate}},
+                              {*next.view});
+            if (level) filtered[level - 1].Discard(cmd);
+            candidate = level ? *filtered[level - 1].view : output;
+            median.Run(cmd, next.size, std::array<u32, 4>{}, {{*next.view}}, {candidate});
+        }
+    }
 };
 
 Fsr3FrameGen::Fsr3FrameGen(const Device& device, MemoryAllocator& memory_allocator,
@@ -152,6 +251,15 @@ Fsr3FrameGen::Fsr3FrameGen(const Device& device, MemoryAllocator& memory_allocat
     : m_allocator{memory_allocator}, m_extent{extent},
       m_flow_extent{(std::max)(1u, extent.width / 2), (std::max)(1u, extent.height / 2)},
       m_format{format} {
+    if (SynthesisMode() == 3 && Pyramid::Supported(device)) {
+        try {
+            m_pyramid = std::make_unique<Pyramid>(device, memory_allocator, extent);
+            m_flow_extent = m_pyramid->grid;
+        } catch (const vk::Exception& e) {
+            if (e.GetResult() == VK_ERROR_DEVICE_LOST) throw;
+            LOG_WARNING(Render_Vulkan, "Flow pyramid unavailable ({}), using dense flow", e.what());
+        }
+    }
     CreateResources(device);
     CreateShaders(device);
     CreatePipelines(device);
@@ -167,8 +275,10 @@ void Fsr3FrameGen::CreateResources(const Device& device) {
     m_history_view = CreateWrappedImageView(device, m_history_image, m_format);
 
     // Current-frame copy for interpolation shader
-    m_current_image = CreateWrappedImage(m_allocator, m_extent, m_format);
-    m_current_view = CreateWrappedImageView(device, m_current_image, m_format);
+    // This image is also a transfer source for the next real frame's history.
+    Temporal::Texture current{device, m_allocator, m_extent, m_format};
+    m_current_image = std::move(current.image);
+    m_current_view = std::move(current.view);
 
     // Half-resolution motion vector image
     m_motion_image = CreateWrappedImage(m_allocator, m_flow_extent, VK_FORMAT_R16G16_SFLOAT);
@@ -328,6 +438,7 @@ void Fsr3FrameGen::Process(const Device& device, Scheduler& scheduler, VkImage c
         .render_h = static_cast<float>(flow_h),
         .search_radius = 2.0f,
         .block_size = 2.0f,
+        .synthesis = (std::min)(2u, SynthesisMode()),
     };
 
     scheduler.Record([this, constants, current_frame, flow_w, flow_h](vk::CommandBuffer cmdbuf) {
@@ -338,7 +449,12 @@ void Fsr3FrameGen::Process(const Device& device, Scheduler& scheduler, VkImage c
         CopyImageToImage(cmdbuf, current_frame, *m_current_image, m_extent);
 
         // Transition motion image to GENERAL for storage write
-        TransitionImageLayout(cmdbuf, *m_motion_image, VK_IMAGE_LAYOUT_GENERAL);
+        Temporal::Transition(cmdbuf, *m_motion_image, VK_IMAGE_LAYOUT_UNDEFINED,
+                             VK_IMAGE_LAYOUT_GENERAL);
+        if (m_pyramid) {
+            m_pyramid->Record(cmdbuf, *m_history_view, *m_current_view, *m_motion_view);
+            return;
+        }
 
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *m_flow_pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *m_flow_pipe_layout, 0,
@@ -398,6 +514,7 @@ void Fsr3FrameGen::Generate(const Device& device, Scheduler& scheduler, u32 targ
         .render_h = static_cast<float>(out_h),
         .blend_factor = blend_factor,
         .flow_scale = flow_scale,
+        .synthesis = m_pyramid ? 3u : (std::min)(2u, SynthesisMode()),
     };
 
     scheduler.Record([this, constants, out_w, out_h, target_index](vk::CommandBuffer cmdbuf) {

@@ -549,6 +549,10 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
                       / "user/save/0000000000000000";
 
     std::vector<std::string> orphaned_profiles;
+    // A fresh portable profile has no save tree until the first game creates one.
+    if (!Common::FS::Exists(path)) {
+        return orphaned_profiles;
+    }
 
     Common::FS::IterateDirEntries(
         path,

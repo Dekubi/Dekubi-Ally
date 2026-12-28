@@ -71,22 +71,27 @@ struct ConditionalPointer {
     IR::Block entry{pool};
     IR::Block definition{pool};
     IR::Block merge{pool};
+    IR::Block inner{pool};
     IR::Block access{pool};
     IR::Block exit{pool};
     IR::Program program;
 
     std::vector<u32> Run(bool same, bool negate, u32 packed, u32 old_base = 0x160,
-                         u32 new_base = 0x168, bool deeper = false) {
+                         u32 new_base = 0x168, bool deeper = false, bool nested = false) {
         program.stage = Shader::Stage::Compute;
         program.blocks = {&entry, &definition, &merge, &access, &exit};
         program.post_order_blocks = {&exit, &access, &merge, &definition, &entry};
+        if (nested) {
+            program.blocks.insert(program.blocks.begin() + 3, &inner);
+            program.post_order_blocks.insert(program.post_order_blocks.begin() + 2, &inner);
+        }
         for (u32 index = 0; index < program.blocks.size(); ++index) {
             program.blocks[index]->SetOrder(index);
         }
         entry.AddBranch(&definition);
         entry.AddBranch(&merge);
         definition.AddBranch(&merge);
-        merge.AddBranch(&access);
+        merge.AddBranch(nested ? &inner : &access);
         merge.AddBranch(&exit);
         access.AddBranch(&exit);
         IR::IREmitter start{entry};
@@ -142,10 +147,39 @@ struct ConditionalPointer {
             {.data{.end_if{&exit}}, .type = IR::AbstractSyntaxNode::Type::EndIf},
             {.data{.block = &exit}, .type = IR::AbstractSyntaxNode::Type::Block},
         };
+        if (nested) {
+            // The unrelated inner guard must not hide the outer pointer predicate.
+            inner.AddBranch(&access);
+            inner.AddBranch(&exit);
+            IR::IREmitter guard{inner};
+            const auto other = guard.ConditionRef(
+                guard.ILessThan(guard.LocalInvocationIdY(), guard.Imm32(8), false));
+            using Type = IR::AbstractSyntaxNode::Type;
+            auto& nodes = program.syntax_list;
+            nodes.erase(nodes.begin() + 5, nodes.end());
+            nodes.insert(nodes.end(), {
+                {.data{.if_node{access_guard, &inner, &exit}}, .type = Type::If},
+                {.data{.block = &inner}, .type = Type::Block},
+                {.data{.if_node{other, &access, &exit}}, .type = Type::If},
+                {.data{.block = &access}, .type = Type::Block},
+                {.data{.end_if{&exit}}, .type = Type::EndIf},
+                {.data{.end_if{&exit}}, .type = Type::EndIf},
+                {.data{.block = &exit}, .type = Type::Block},
+            });
+        }
         return Offsets(program, native);
     }
 };
 } // namespace
+
+TEST_CASE("Nested address tracking keeps the outer pointer guard",
+          "[shader][storage_buffer_control_flow]") {
+    ConditionalPointer fixture;
+    fixture.native = GENERATE(false, true);
+    const bool negate = GENERATE(false, true);
+    CHECK(fixture.Run(true, negate, 0, 0x160, 0x168, false, true) ==
+          std::vector<u32>{negate ? 0x160U : 0x168U});
+}
 
 TEST_CASE("Predicated stores ignore the pointer from their untaken definition",
           "[shader][storage_buffer_control_flow]") {

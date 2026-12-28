@@ -177,6 +177,9 @@ endfunction()
 # Download a URL to file, with a sha512 hash
 # And retry 5 times
 function(cpm_download url file)
+    if(FETCHCONTENT_FULLY_DISCONNECTED)
+        message(FATAL_ERROR "Offline build requires cached dependency: ${file}")
+    endif()
     echo("Downloading ${url} to ${file}")
     list(LENGTH ARGN argn_len)
     if(argn_len GREATER 0)
@@ -1050,8 +1053,12 @@ function(AddCIPackage)
         set(sha512sum_file
             "${CMAKE_CURRENT_BINARY_DIR}/.cpmutil_${ARTIFACT}_sha512sum")
 
-        file(DOWNLOAD "${sha512sum_url}" "${sha512sum_file}"
-            STATUS sha512sum_status)
+        if(FETCHCONTENT_FULLY_DISCONNECTED)
+            set(sha512sum_status 1 "Offline build")
+        else()
+            file(DOWNLOAD "${sha512sum_url}" "${sha512sum_file}"
+                STATUS sha512sum_status)
+        endif()
         list(GET sha512sum_status 0 sha512sum_error)
 
         # The checksum only verifies a download. When GitHub can't serve it (an outage) but this

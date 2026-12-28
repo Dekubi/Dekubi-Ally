@@ -336,6 +336,7 @@ TEST_CASE("Texture arrays a cap cut to one element still count as arrays",
     // With one sampler a stage, the pass cuts the array to one element before it has the other
     // textures of the stage. The limits of the stage and of the pipeline still count it.
     Shader::HostTranslateInfo host;
+    host.support_handle_table_arrays = true;
     host.ApplyDescriptorLimitPolicy();
     host.max_per_stage_descriptor_samplers = 1;
     std::array<HandleProgram, 2> stages;
@@ -384,6 +385,7 @@ TEST_CASE("Texture descriptors a cap makes equal share one binding",
     auto& scaled{*shader.Emit(Opcode::IsTextureScaled, {Value{1U}}).Inst()};
 
     Shader::HostTranslateInfo host;
+    host.support_handle_table_arrays = shader.handle_table_arrays;
     host.ApplyDescriptorLimitPolicy();
     host.max_per_stage_descriptor_samplers = 1;
     Shader::Optimization::LimitSampledTextureArrays(shader.program, host);
@@ -684,7 +686,8 @@ TEST_CASE("Dual vertex programs join the descriptors and storage buffers of both
             {{}, IR::AbstractSyntaxNode::Type::Return},
         };
     }
-    const Shader::HostTranslateInfo host{};
+    Shader::HostTranslateInfo host{};
+    host.support_handle_table_arrays = vertex_a.handle_table_arrays;
     const IR::Program merged{Shader::Maxwell::MergeDualVertexPrograms(
         vertex_a.program, vertex_b.program, vertex_b.env, host)};
 
@@ -809,6 +812,7 @@ TEST_CASE("Texture arrays that become distinct descriptors share the cap",
         samples.push_back(&shader.Sample(shader.Emit(Opcode::BitwiseOr32, {texture, sampler})));
     }
     Shader::HostTranslateInfo host;
+    host.support_handle_table_arrays = shader.handle_table_arrays;
     host.ApplyDescriptorLimitPolicy();
     host.max_per_stage_descriptor_sampled_images = 16;
     host.max_descriptor_set_sampled_images = 16;

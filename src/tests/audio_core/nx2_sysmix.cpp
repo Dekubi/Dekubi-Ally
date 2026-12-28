@@ -286,15 +286,18 @@ TEST_CASE("sysmix plays the Sports Resort Q15 movie ring including wrap and gain
     REQUIRE(stream.GetDataEvent()->IsSignaled(context.system.Kernel()));
 }
 
-TEST_CASE("sysmix advertises only implemented stereo PCM formats", "[sysmix]") {
-    REQUIRE(SysmixOutput::IsFormatSupported(2, 2, 48000));
-    REQUIRE(SysmixOutput::IsFormatSupported(5, 2, 48000));
-    for (const u32 format : {0U, 1U, 3U, 4U, 6U, 258U, 261U}) {
-        REQUIRE_FALSE(SysmixOutput::IsFormatSupported(format, 2, 48000));
+TEST_CASE("sysmix advertises only implemented stereo and 5.1 PCM formats", "[sysmix]") {
+    for (const u32 channels : {2U, 6U}) {
+        REQUIRE(SysmixOutput::IsFormatSupported(2, channels, 48000));
+        REQUIRE(SysmixOutput::IsFormatSupported(5, channels, 48000));
+        for (const u32 format : {0U, 1U, 3U, 4U, 6U, 258U, 261U}) {
+            REQUIRE_FALSE(SysmixOutput::IsFormatSupported(format, channels, 48000));
+        }
+        REQUIRE_FALSE(SysmixOutput::IsFormatSupported(2, channels, 44100));
     }
-    REQUIRE_FALSE(SysmixOutput::IsFormatSupported(2, 1, 48000));
-    REQUIRE_FALSE(SysmixOutput::IsFormatSupported(2, 6, 48000));
-    REQUIRE_FALSE(SysmixOutput::IsFormatSupported(2, 2, 44100));
+    for (const u32 channels : {0U, 1U, 3U, 4U, 5U, 8U}) {
+        REQUIRE_FALSE(SysmixOutput::IsFormatSupported(2, channels, 48000));
+    }
 }
 
 TEST_CASE("sysmix mode2 event uses actual free frames even before engagement", "[sysmix]") {
@@ -313,7 +316,7 @@ TEST_CASE("sysmix mode2 event uses actual free frames even before engagement", "
     REQUIRE_FALSE(stream.GetDataEvent()->IsSignaled(context.system.Kernel()));
     REQUIRE(stream.SetEngaged(true).IsSuccess());
     stream.Pump();
-    REQUIRE(ReadCursor(context) == 240);
+    REQUIRE(ReadCursor(context) == 480);
     REQUIRE(stream.GetDataEvent()->IsSignaled(context.system.Kernel()));
     REQUIRE(stream.SetEngaged(false).IsSuccess());
     REQUIRE(stream.GetDataEvent()->Clear(context.system.Kernel()).IsSuccess());
@@ -335,9 +338,8 @@ TEST_CASE("sysmix backpressure leaves guest ownership unchanged and resumes in o
                         Context::Size, 0x24};
     REQUIRE(stream.Open(5, 2, 48000, 2048, 0, 0).IsSuccess());
     REQUIRE(stream.SetEngaged(true).IsSuccess());
-    for (u32 i = 0; i < 3; ++i) {
-        stream.Pump();
-    }
+    // Before the host reveals its callback size, refill only the existing three-block cap.
+    stream.Pump();
     REQUIRE(ReadCursor(context) == 720);
     stream.Pump();
     REQUIRE(ReadCursor(context) == 720);

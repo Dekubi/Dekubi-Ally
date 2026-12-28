@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -24,15 +25,63 @@
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/am/am_results.h"
 #include "core/loader/loader.h"
+#include "core/loader/nup.h"
 
 namespace Service::AOC {
 
-static bool CheckAOCTitleIDMatchesBase(u64 title_id, u64 base) {
-    return FileSys::GetBaseTitleID(title_id) == base;
+static const Loader::AppLoader_NUP* GetCallerNup(Core::System& system, u64 program_id) {
+    if (program_id == 0 || FileSys::GetBaseTitleID(program_id) !=
+                               FileSys::GetBaseTitleID(system.GetApplicationProcessProgramID())) {
+        return nullptr;
+    }
+    const auto& loader = system.GetAppLoader();
+    return loader.GetFileType() == Loader::FileType::NUP
+               ? static_cast<const Loader::AppLoader_NUP*>(&loader)
+               : nullptr;
 }
 
-static u64 GetCallerBaseTitleID(Core::System& system, const ClientProcessId& process_id) {
-    return FileSys::GetBaseTitleID(system.ResolveCallerProgramId(*process_id));
+static u64 GetCallerAOCBaseTitleID(Core::System& system, u64 program_id) {
+    if (const auto* nup = GetCallerNup(system, program_id)) {
+        return nup->GetAddonBaseId();
+    }
+    const FileSys::PatchManager pm{program_id, system.GetFileSystemController(),
+                                   system.GetContentProvider()};
+    const auto metadata = pm.GetControlMetadata();
+    return metadata.first && metadata.first->GetDLCBaseTitleId() != 0
+               ? metadata.first->GetDLCBaseTitleId()
+               : FileSys::GetAOCBaseTitleID(program_id);
+}
+
+static std::vector<u32> GetCallerAddons(Core::System& system, u64 program_id,
+                                        const std::vector<u64>& installed) {
+    const auto& disabled = Settings::values.disabled_addons;
+    const auto it = disabled.find(FileSys::GetBaseTitleID(program_id));
+    if (it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end()) {
+        return {};
+    }
+    const auto* nup = GetCallerNup(system, program_id);
+    if (!nup && installed.empty()) {
+        return {};
+    }
+    const u64 base = nup ? nup->GetAddonBaseId() : GetCallerAOCBaseTitleID(system, program_id);
+    std::vector<u32> ids;
+    const auto append = [&](u64 tid) {
+        if (tid >= base && tid - base <= FileSys::AOC_TITLE_ID_MASK) {
+            const auto id = static_cast<u32>(tid - base);
+            if (std::ranges::find(ids, id) == ids.end()) {
+                ids.push_back(id);
+            }
+        }
+    };
+    for (const u64 tid : installed) {
+        append(tid);
+    }
+    if (nup) {
+        for (const auto& entry : nup->GetAddonRomFS()) {
+            append(entry.first);
+        }
+    }
+    return ids;
 }
 
 static std::vector<u64> AccumulateAOCTitleIDs(Core::System& system) {
@@ -46,8 +95,8 @@ static std::vector<u64> AccumulateAOCTitleIDs(Core::System& system) {
         std::remove_if(
             add_on_content.begin(), add_on_content.end(),
             [&rcu](u64 tid) {
-                return rcu.GetEntry(tid, FileSys::ContentRecordType::Data)->GetStatus() !=
-                       Loader::ResultStatus::Success;
+                const auto entry = rcu.GetEntry(tid, FileSys::ContentRecordType::Data);
+                return !entry || entry->GetStatus() != Loader::ResultStatus::Success;
             }),
         add_on_content.end());
     return add_on_content;
@@ -95,17 +144,8 @@ IAddOnContentManager::~IAddOnContentManager() {
 Result IAddOnContentManager::CountAddOnContent(Out<u32> out_count, ClientProcessId process_id) {
     LOG_DEBUG(Service_AOC, "called. process_id={}", process_id.pid);
 
-    const auto current = GetCallerBaseTitleID(system, process_id);
-
-    const auto& disabled = Settings::values.disabled_addons[current];
-    if (std::find(disabled.begin(), disabled.end(), "DLC") != disabled.end()) {
-        *out_count = 0;
-        R_SUCCEED();
-    }
-
-    *out_count = static_cast<u32>(
-        std::count_if(add_on_content.begin(), add_on_content.end(),
-                      [current](u64 tid) { return CheckAOCTitleIDMatchesBase(tid, current); }));
+    const auto current = system.ResolveCallerProgramId(*process_id);
+    *out_count = static_cast<u32>(GetCallerAddons(system, current, add_on_content).size());
 
     R_SUCCEED();
 }
@@ -116,26 +156,16 @@ Result IAddOnContentManager::ListAddOnContent(Out<u32> out_count,
     LOG_DEBUG(Service_AOC, "called with offset={}, count={}, process_id={}", offset, count,
               process_id.pid);
 
-    const auto current = GetCallerBaseTitleID(system, process_id);
-
-    std::vector<u32> out;
-    const auto& disabled = Settings::values.disabled_addons[current];
-    if (std::find(disabled.begin(), disabled.end(), "DLC") == disabled.end()) {
-        for (u64 content_id : add_on_content) {
-            if (FileSys::GetBaseTitleID(content_id) != current) {
-                continue;
-            }
-
-            out.push_back(static_cast<u32>(FileSys::GetAOCID(content_id)));
-        }
-    }
+    const auto current = system.ResolveCallerProgramId(*process_id);
+    const auto out = GetCallerAddons(system, current, add_on_content);
 
     R_UNLESS(out.size() >= offset, AM::ResultApplicationRecordNotFound);
 
-    *out_count = static_cast<u32>(std::min<size_t>(out.size() - offset, count));
-    std::rotate(out.begin(), out.begin() + offset, out.end());
-
-    std::memcpy(out_addons.data(), out.data(), *out_count * sizeof(u32));
+    *out_count = static_cast<u32>(
+        std::min<size_t>({out.size() - offset, count, out_addons.size_bytes() / sizeof(u32)}));
+    if (*out_count != 0) {
+        std::memcpy(out_addons.data(), out.data() + offset, *out_count * sizeof(u32));
+    }
 
     R_SUCCEED();
 }
@@ -144,17 +174,7 @@ Result IAddOnContentManager::GetAddOnContentBaseId(Out<u64> out_title_id,
                                                    ClientProcessId process_id) {
     LOG_DEBUG(Service_AOC, "called. process_id={}", process_id.pid);
 
-    const auto title_id = system.ResolveCallerProgramId(*process_id);
-    const FileSys::PatchManager pm{title_id, system.GetFileSystemController(),
-                                   system.GetContentProvider()};
-
-    const auto res = pm.GetControlMetadata();
-    if (res.first == nullptr) {
-        *out_title_id = FileSys::GetAOCBaseTitleID(title_id);
-        R_SUCCEED();
-    }
-
-    *out_title_id = res.first->GetDLCBaseTitleId();
+    *out_title_id = GetCallerAOCBaseTitleID(system, system.ResolveCallerProgramId(*process_id));
 
     R_SUCCEED();
 }

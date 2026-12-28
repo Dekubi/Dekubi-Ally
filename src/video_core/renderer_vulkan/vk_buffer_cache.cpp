@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/gpu.h"
 #include "video_core/memory_stage_link.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_debug_control.h"
@@ -421,10 +422,10 @@ BufferCacheRuntime::BufferCacheRuntime(const Device& device_, MemoryAllocator& m
                                        GuestDescriptorQueue& guest_descriptor_queue_,
                                        ComputePassDescriptorQueue& compute_pass_descriptor_queue,
                                        DescriptorPool& descriptor_pool, MemStage& mem_stage_,
-                                       SeamClock& clock_)
+                                       SeamClock& clock_, const Tegra::GPU& gpu_)
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_},
       staging_pool{staging_pool_}, guest_descriptor_queue{guest_descriptor_queue_},
-      mem_stage{mem_stage_}, clock{clock_},
+      mem_stage{mem_stage_}, clock{clock_}, gpu{gpu_},
       quad_index_pass(device, scheduler, descriptor_pool, staging_pool,
                       compute_pass_descriptor_queue),
       multi_range_buffers(device_) {
@@ -776,6 +777,15 @@ BufferCacheRuntime::AheadTimes BufferCacheRuntime::MeasureSubmissions(u64 first,
 
 bool BufferCacheRuntime::SideCopyReady() {
     if (!device.HasSideQueue() || !device.HasTimelineSemaphore()) {
+        return false;
+    }
+    // The channel's memory manager can disappear before the final guest read. Check the
+    // system-wide request here, both when choosing a queue and when submitting the copy.
+    // Only new work falls back to the main queue. WaitSide still drains prior submissions.
+    if (gpu.IsShuttingDown()) [[unlikely]] {
+        if (!shutdown_readback_logged.test_and_set(std::memory_order_relaxed)) {
+            LOG_INFO(Render_Vulkan, "Shutdown readback: using the main queue for new copies");
+        }
         return false;
     }
     std::call_once(side_queue_once, [this] {

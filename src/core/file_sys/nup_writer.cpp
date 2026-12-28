@@ -1914,35 +1914,49 @@ void CheckedName(const std::string& name) {
     }
 }
 
-void WriteDir(const FileSys::VirtualDir& dir, const fs::path& dest, PackProgress& progress,
-              const std::function<void(const PackProgress&)>& progress_cb,
-              const std::atomic_bool* cancel, u64& last_report) {
-    if (dir == nullptr) {
-        return;
-    }
+void WritePackage(NupContainer& nup, size_t package_index, const fs::path& dest,
+                  const fs::path& out_dir, PackProgress& progress,
+                  const std::function<void(const PackProgress&)>& progress_cb,
+                  const std::atomic_bool* cancel, u64& last_report) {
     std::error_code ec;
     fs::create_directories(dest, ec);
     if (ec) {
         throw ExtractError(ExtractResult::IoError, "cannot create " + ToUtf8(dest));
     }
-    for (const auto& sub : dir->GetSubdirectories()) {
-        if (cancel && cancel->load()) {
-            throw ExtractError(ExtractResult::Cancelled, "cancelled");
-        }
-        CheckedName(sub->GetName());
-        WriteDir(sub, dest / FromUtf8(sub->GetName()), progress, progress_cb, cancel,
-                 last_report);
+    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash{EVP_MD_CTX_new(),
+                                                                       &EVP_MD_CTX_free};
+    if (!hash) {
+        throw ExtractError(ExtractResult::IoError, "cannot initialise SHA-256");
     }
     std::vector<u8> buffer(ReadBufferSize);
-    for (const auto& file : dir->GetFiles()) {
+    nup.WalkPackageTree(package_index, [&](std::span<const std::string> path,
+                                           std::optional<size_t> file_index) {
         if (cancel && cancel->load()) {
             throw ExtractError(ExtractResult::Cancelled, "cancelled");
         }
-        CheckedName(file->GetName());
-        const auto out_path = dest / FromUtf8(file->GetName());
+        fs::path out_path = dest;
+        for (const auto& name : path) {
+            CheckedName(name);
+            out_path /= FromUtf8(name);
+        }
+        if (!file_index) {
+            fs::create_directories(out_path, ec);
+            if (ec) {
+                throw ExtractError(ExtractResult::IoError, "cannot create " + ToUtf8(out_path));
+            }
+            return true;
+        }
+        const auto label = ToUtf8(out_path.lexically_relative(out_dir));
+        const auto file = nup.OpenFile(*file_index);
+        if (!file) {
+            throw ExtractError(ExtractResult::InvalidSource, "cannot open " + label);
+        }
         Common::FS::IOFile out{out_path, Common::FS::FileAccessMode::Write};
         if (!out.IsOpen()) {
             throw ExtractError(ExtractResult::IoError, "cannot write " + ToUtf8(out_path));
+        }
+        if (EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) {
+            throw ExtractError(ExtractResult::IoError, "cannot initialise SHA-256");
         }
         const u64 size = file->GetSize();
         u64 offset = 0;
@@ -1954,9 +1968,9 @@ void WriteDir(const FileSys::VirtualDir& dir, const fs::path& dest, PackProgress
                 static_cast<size_t>(std::min<u64>(buffer.size(), size - offset));
             const size_t got = file->Read(buffer.data(), chunk, static_cast<size_t>(offset));
             if (got == 0) {
-                throw ExtractError(ExtractResult::IoError,
-                                   "short read of " + file->GetName());
+                throw ExtractError(ExtractResult::IoError, "short read of " + label);
             }
+            EVP_DigestUpdate(hash.get(), buffer.data(), got);
             if (out.WriteSpan(std::span<const u8>{buffer.data(), got}) != got) {
                 throw ExtractError(ExtractResult::IoError,
                                    "write failed, the disk may be full");
@@ -1970,12 +1984,36 @@ void WriteDir(const FileSys::VirtualDir& dir, const fs::path& dest, PackProgress
                 }
             }
         }
+        if (!out.Flush()) {
+            throw ExtractError(ExtractResult::IoError, "cannot finish " + ToUtf8(out_path));
+        }
         out.Close();
+        std::array<u8, 0x20> digest{};
+        unsigned int length{};
+        if (EVP_DigestFinal_ex(hash.get(), digest.data(), &length) != 1) {
+            throw ExtractError(ExtractResult::IoError, "cannot finish SHA-256 of " + label);
+        }
+        const auto& expected = nup.GetFileSha256(*file_index);
+        if (digest != expected) {
+            auto to_hex = [](std::span<const u8> data) {
+                std::string hex;
+                hex.reserve(data.size() * 2);
+                for (const u8 byte : data) {
+                    hex += fmt::format("{:02x}", byte);
+                }
+                return hex;
+            };
+            throw ExtractError(ExtractResult::InvalidSource,
+                               fmt::format("SHA-256 mismatch in {}: expected {}, got {}. The NUP "
+                                           "is damaged; get a fresh copy of it.",
+                                           label, to_hex(expected), to_hex(digest)));
+        }
         ++progress.files_done;
         if (progress_cb) {
             progress_cb(progress);
         }
-    }
+        return true;
+    });
 }
 
 } // namespace
@@ -2088,7 +2126,7 @@ ExtractResult ExtractNup(const std::filesystem::path& archive, const std::filesy
         }
         u64 last_report = 0;
         for (const auto& [index, dest] : targets) {
-            WriteDir(nup.GetPackageDir(index), dest, progress, progress_cb, cancel, last_report);
+            WritePackage(nup, index, dest, out_dir, progress, progress_cb, cancel, last_report);
         }
         return ExtractResult::Success;
     } catch (const ExtractError& e) {

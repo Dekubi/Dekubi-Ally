@@ -677,7 +677,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       mem_stage(mem_player), mem_clock(scheduler, &mem_stage),
       buffer_cache_runtime(device, buffer_memory_allocator, scheduler, buffer_staging_pool,
                            guest_descriptor_queue, compute_pass_descriptor_queue, descriptor_pool,
-                           mem_stage, mem_clock),
+                           mem_stage, mem_clock, gpu),
       buffer_cache(device_memory, buffer_cache_runtime),
       query_cache_runtime(this, device_memory, buffer_cache, device, memory_allocator, scheduler,
                           staging_pool, compute_pass_descriptor_queue, descriptor_pool, texture_cache),
@@ -4291,6 +4291,19 @@ bool OneFollowerPostKind(u32 bit) {
     }();
     return (mask & bit) != 0;
 }
+
+// By default only post payload and immediate fence targets. FRITCHII_ONEF_POST_SYNCS=0
+// lends all syncs, 1 also posts sample targets that may change before the next sync.
+bool OneFollowerPostSyncs(bool deferred_samples) {
+    static const auto enabled = []() -> std::optional<bool> {
+        const char* value = std::getenv("FRITCHII_ONEF_POST_SYNCS");
+        if (!value) {
+            return std::nullopt;
+        }
+        return value[0] != '0';
+    }();
+    return enabled.value_or(!deferred_samples);
+}
 } // Anonymous namespace
 
 bool RasterizerVulkan::OneFollowerFenceClean() {
@@ -4307,13 +4320,8 @@ bool RasterizerVulkan::OneFollowerFenceClean() {
         OneF::CountFenceDecision(OneF::FenceDecision::SyncOwed);
         return false;
     }
-    // FRITCHII_ONEF_POST_SYNCS (boot, default 1; 0 = a bisect tool): 0 lends every fence that
-    // owes query syncs (16.2's posted sync targets off).
-    static const bool post_syncs = [] {
-        const char* value = std::getenv("FRITCHII_ONEF_POST_SYNCS");
-        return value == nullptr || value[0] != '0';
-    }();
-    if (!post_syncs && (!onef_sync_samples.empty() || !onef_sync_payloads.empty())) {
+    if (!OneFollowerPostSyncs(false) &&
+        (!onef_sync_samples.empty() || !onef_sync_payloads.empty())) {
         OneF::CountFenceDecision(OneF::FenceDecision::SyncOwed);
         return false;
     }
@@ -6223,15 +6231,18 @@ void RasterizerVulkan::DispatchCompute() {
                               indirect_address, indirect_grid);
     }
     if (indirect_address) {
-        // DispatchIndirect
+        // DispatchIndirect: DoNothing + MarkUsage avoids dropping producer downloads and prevents
+        // a later upload from being reordered ahead of this indirect read (Lichii).
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
+        const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
         // A played one: E obtained it in its fill (the packet's `indirect`, its entries played
         // at the rest after Configure, where this Ref plays them).
         const MemStage::BufferRef indirect_ref =
             onef_play != nullptr ? onef_indirect : [&] {
                 const auto [buffer, offset] = mem_stage.Ref(MemStage::Site::DispatchIndirect, [&] {
-                    return buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+                    auto result = buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+                    result.first->MarkUsage(result.second, 12);
+                    return result;
                 });
                 return MemStage::BufferRef{buffer->Handle(), offset};
             }();
@@ -6621,8 +6632,28 @@ thread_local u8 t_query_lend_why{}; ///< E: why this Query is lent (set where it
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+    bool samples_started = false;
+    bool samples_checked = false;
     if (VideoCommon::OneFollower::ShouldLend()) [[unlikely]] {
         namespace OneF = VideoCommon::OneFollower;
+        if (type == VideoCommon::QueryType::ZPassPixelCount64) {
+            samples_started = onef_samples_started;
+            const bool fence_report =
+                True(flags & VideoCommon::QueryPropertiesFlags::IsAFence);
+            const bool needs_sync_target =
+                (fence_report && OneF::PostFenceReportOn()) ||
+                (!fence_report && OneFollowerPostSyncs(true));
+            if (samples_started && OneF::PostFenceOn() &&
+                (needs_sync_target || OneF::SyncMirrorOn())) {
+                // A skipped draw or deferred clear may never start a query, and PresyncWrites
+                // can abandon it before the next reset. Confirm positive predictions in order
+                // before reserving sync targets. Keep E1's queued draw state intact.
+                OneF::SetLendSite("Query (samples sync check)");
+                auto check = [&] { samples_started = query_cache.ReportMakesPendingSync(type); };
+                OneF::Lend(OneF::LentOp::Query, check);
+                samples_checked = true;
+            }
+        }
         t_query_lend_why = QueryLendDry::Other;
         // FRITCHII_ONEF_DRY_RELEASE (fable_b 19.5 step 3): E passes this release.
         if (OneF::DryReleaseOn()) [[unlikely]] {
@@ -6651,9 +6682,14 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                 OneF::NoteReportPage(*report_device);
             }
             if (type == VideoCommon::QueryType::ZPassPixelCount64) {
-                if (onef_samples_started && report_device &&
-                    (!fence_report || OneF::PostFenceReportOn())) {
-                    onef_sync_samples.push_back(*report_device);
+                if (samples_started && report_device) {
+                    // A plain report can be rewritten or invalidated before the next fence or
+                    // idle. Let R resolve its live targets there unless explicitly opted in.
+                    if (!fence_report && !OneFollowerPostSyncs(true)) {
+                        onef_sync_owed = true;
+                    } else if (!fence_report || OneF::PostFenceReportOn()) {
+                        onef_sync_samples.push_back(*report_device);
+                    }
                 }
             } else if (type == VideoCommon::QueryType::Payload) {
                 if (report_device && (!fence_report || payload_on_e)) {
@@ -6662,7 +6698,7 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             } else {
                 onef_sync_owed = true;
             }
-        } else if (type != VideoCommon::QueryType::ZPassPixelCount64 || onef_samples_started) {
+        } else if (type != VideoCommon::QueryType::ZPassPixelCount64 || samples_started) {
             onef_sync_owed = true;
         }
         if (True(flags & VideoCommon::QueryPropertiesFlags::IsAFence)) {
@@ -6704,7 +6740,7 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                     const OneFollowerFenceReport report{
                         gpu_addr, *device, type, flags, payload, subreport,
                         static_cast<u8>(type == VideoCommon::QueryType::ZPassPixelCount64
-                                            ? (onef_samples_started ? 2 : 1)
+                                            ? (samples_started ? 2 : 1)
                                             : 0)};
                     OneF::CountQueryKind(OneF::QueryKind::FenceReportPosted);
                     OneFollowerPostFence(7, 0, nullptr, nullptr, &report);
@@ -6861,7 +6897,7 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                            static_cast<u8>(
                                (OneF::SyncMirrorOn() || OneF::PostFenceOn()) &&
                                        type == VideoCommon::QueryType::ZPassPixelCount64
-                                   ? (onef_samples_started ? 2 : 1)
+                                   ? (samples_started ? (samples_checked ? 2 : 0) : 1)
                                    : 0)};
                 OneF::SetLendSite("Query (posted)");
                 OneF::PushOp(
@@ -6888,9 +6924,10 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     }
     if (VideoCommon::OneFollower::ShouldLend() &&
         (VideoCommon::OneFollower::SyncMirrorOn() || VideoCommon::OneFollower::PostFenceOn()) &&
-        type == VideoCommon::QueryType::ZPassPixelCount64) [[unlikely]] {
+        type == VideoCommon::QueryType::ZPassPixelCount64 &&
+        (!samples_started || samples_checked)) [[unlikely]] {
         onef_mirror_lent_valid = true; // read by R in the lent call (E parked)
-        onef_mirror_lent_bit = onef_samples_started;
+        onef_mirror_lent_bit = samples_started;
     }
     if (VideoCommon::OneFollower::ShouldLend() && QueryLendDry::On()) [[unlikely]] {
         // FRITCHII_QUERY_LEND_DRY: the same lend as ONEF_LEND below, timed and classified.
@@ -8500,12 +8537,14 @@ void RasterizerVulkan::SignalSyncPoint(u32 value) {
         OneFollowerDeferredTick();
         OneFollowerCountFence();
         if (OneFollowerPostKind(1) && OneFollowerFenceClean()) {
+            const bool landing_outstanding = VideoCommon::OneFollower::LandingOutstanding();
             // FRITCHII_ONEF_SEM_E (fable_b 20.3): the guest increment, then (after the buffer
             // half, as the fence's callback runs at once) the host increment, both at E's
             // place; R makes an empty fence. The game's wait on the sync point then ends when E
             // passes it. Bound: the frame end stays lent (E parks there until R played the
             // frame), so E is at most a frame ahead of R.
-            // FRITCHII_ONEF_SIGNAL_ON_R: R increments both at its played place (kind 0 below).
+            // FRITCHII_ONEF_SIGNAL_ON_R (or LandingOutstanding): R increments both at its played
+            // place (kind 0 below) in stream order after earlier report landings.
             if (VideoCommon::OneFollower::SemOnE() && VideoCommon::OneFollower::SignalOnR()) {
                 VideoCommon::OneFollower::CountSignalOnR();
             } else if (VideoCommon::OneFollower::SemOnE()) {
@@ -8516,6 +8555,9 @@ void RasterizerVulkan::SignalSyncPoint(u32 value) {
                 return;
             }
             OneFollowerPostFence(0, value);
+            if (landing_outstanding) {
+                VideoCommon::OneFollower::NoteLandingAtLastPush();
+            }
             return;
         }
         OneFollowerFenceLent(); // lent: R syncs what is owed, E parked
@@ -10945,6 +10987,7 @@ void RasterizerVulkan::FlushWork() {
         (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::SubmitBudget) && !device.IsMoltenVK()) ? 4096U
                                                                 : SubmissionPolicy::DefaultNativeBudget;
     u32 budget = default_native_budget;
+    bool pass_boundary = false;
     if (native && !android) {
         static const std::optional<u32> configured_budget = []() -> std::optional<u32> {
             if (const char* value = std::getenv("EDEN_NX2_FLUSH_DRAWS")) {
@@ -10958,6 +11001,19 @@ void RasterizerVulkan::FlushWork() {
             return std::nullopt;
         }();
         budget = configured_budget.value_or(default_native_budget);
+        // Opt in for matched-scene testing. Explicit draw budgets keep their original schedule.
+        static const bool early_submit = [] {
+            const char* value = std::getenv("DEKUBI_PASS_BOUNDARY_SUBMIT");
+            return value && std::string_view{value} == "1";
+        }();
+        if (early_submit && !configured_budget && !device.IsMoltenVK()) {
+            if (const u64 tick = scheduler.CurrentTick(); tick != draw_counter_tick) {
+                draw_counter = 0;
+                draw_counter_tick = tick;
+            }
+            pass_boundary = draw_counter + 1 >= budget / 2 && scheduler.IsBetweenRenderPasses() &&
+                            scheduler.RecordedSinceSubmit();
+        }
     }
     u32 legacy_budget = 4096;
     if (!native && !android) {
@@ -10969,7 +11025,8 @@ void RasterizerVulkan::FlushWork() {
         }();
         legacy_budget = forced_draws != 0 ? forced_draws : (device.IsMoltenVK() ? 128U : 4096U);
     }
-    switch (SubmissionPolicy::Advance(draw_counter, native, android, budget, legacy_budget)) {
+    switch (SubmissionPolicy::Advance(draw_counter, native, android, budget, legacy_budget,
+                                      pass_boundary)) {
     case SubmissionPolicy::Action::None:
         break;
     case SubmissionPolicy::Action::Dispatch:

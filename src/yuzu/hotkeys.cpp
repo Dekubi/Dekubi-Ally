@@ -9,6 +9,7 @@
 #include <QTreeWidgetItem>
 #include <QtGlobal>
 
+#include "common/logging.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/hotkeys.h"
@@ -210,6 +211,9 @@ void ControllerShortcut::ControllerUpdateEvent(Core::HID::ControllerTriggerType 
         player_home_buttons == button_sequence.home.raw && !active) {
         // Force user to press the home or capture button again
         active = true;
+        LOG_INFO(Frontend, "ControllerShortcut activated: npad={:#x}, home={:#x}, capture={:#x}",
+                 static_cast<u64>(button_sequence.npad.raw), button_sequence.home.raw,
+                 button_sequence.capture.raw);
         emit Activated();
         return;
     }

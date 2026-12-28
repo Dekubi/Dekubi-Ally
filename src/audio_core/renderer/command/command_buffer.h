@@ -149,6 +149,12 @@ public:
                                      const VoiceState& voice_state, s16 buffer_count, s8 channel,
                                      u32 biquad_index, bool use_float_processing);
 
+    void GenerateBiquadFilterCrossFadeCommand(s32 node_id, const VoiceInfo& voice_info,
+                                              const VoiceState& voice_state,
+                                              const VoiceInfo::BiquadFilterParameter2& old_biquad,
+                                              BiquadFadeCurve curve, s16 buffer_count, s8 channel,
+                                              u32 biquad_index);
+
     /**
      * Generate a biquad filter effect command, adding it to the command list.
      *
@@ -175,8 +181,8 @@ public:
      * @param volume        - Volume to be applied to the input.
      * @param precision     - Number of decimal bits for fixed point operations.
      */
-    void GenerateMixCommand(s32 node_id, s16 input_index, s16 output_index, s16 buffer_offset,
-                            f32 volume, u8 precision);
+    void GenerateMixCommand(s32 node_id, s16 input_index, s16 output_index, f32 volume,
+                            u8 precision);
 
     /**
      * Generate a mix ramp command, adding it to the command list.
@@ -193,8 +199,8 @@ public:
      * @param prev_samples - Previous sample buffer. Used for depopping.
      * @param precision    - Number of decimal bits for fixed point operations.
      */
-    void GenerateMixRampCommand(s32 node_id, s16 buffer_count, s16 input_index, s16 output_index,
-                                f32 volume, f32 prev_volume, CpuAddr prev_samples, u8 precision);
+    void GenerateMixRampCommand(s32 node_id, s16 input_index, s16 output_index, f32 volume,
+                                f32 prev_volume, CpuAddr prev_samples, u8 precision);
 
     /**
      * Generate a mix ramp grouped command, adding it to the command list.

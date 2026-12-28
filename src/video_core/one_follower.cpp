@@ -60,6 +60,13 @@ namespace VideoCommon::OneFollower {
 
 namespace {
 
+/// Last writer per semaphore word in the current session. A hash collision forgets the older word.
+struct SemOrderSlot {
+    std::atomic<u64> device{~u64{0}};
+    std::atomic<u64> place{};
+};
+std::array<SemOrderSlot, 4096> g_sem_order{};
+
 void Pause() {
     Common::LowEndSim::CpuPauseNote();
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
@@ -1181,9 +1188,9 @@ Stats::RenderTime Play(const PacketHeader& header, const u8* spans) {
 /// the deadlock of 12 Nov had R in a draw packet waiting for the buffer cache's lock while E
 /// was parked in a lend holding it.
 bool RenderContended(std::thread::id holder, bool first) {
-    const bool holder_is_e = holder == g.e_thread.load(std::memory_order_relaxed) ||
-                             holder == g.e2_thread.load(std::memory_order_relaxed);
-    if (!first || !holder_is_e || t_lent_depth != 0) {
+    if (!first || t_lent_depth != 0 ||
+        !Stats::IsEngineLockHolder(holder, g.e_thread.load(std::memory_order_relaxed),
+                                   g.e2_thread.load(std::memory_order_relaxed))) {
         return false;
     }
     std::string stack;
@@ -1783,6 +1790,16 @@ void Start(Core::System& system) {
     // A session starts with empty positions (GpuSplit's ring starts at 0 again).
     g.write = 0;
     g.pushed = 0;
+    // Restart can reuse the exact same device words with entirely new packet numbers.
+    // Invalidate the old writers before either thread starts. Keep every live-session check.
+    for (auto& slot : g_sem_order) {
+        slot.device.store(~u64{0}, std::memory_order_relaxed);
+        slot.place.store(0, std::memory_order_relaxed);
+    }
+    g.landing_max = 0;
+    g.landing_pages.clear();
+    g.landing_unassigned.clear();
+    g_report_landing_watch.store(false, std::memory_order_relaxed);
     g.draw_seq = 0;
     g_carry.used = 0; // E is not running: nothing kept survives a session
     g_carry.count = 0;
@@ -2397,8 +2414,9 @@ bool SemOnE() noexcept {
 }
 
 bool SignalOnR() noexcept {
-    return g.on && VideoCore::Nx2Debug::SwitchValue(VideoCore::Nx2Debug::g_onef_signal_on_r,
-                                                     "FRITCHII_ONEF_SIGNAL_ON_R") != 0;
+    return g.on && (LandingOutstanding() ||
+                    VideoCore::Nx2Debug::SwitchValue(VideoCore::Nx2Debug::g_onef_signal_on_r,
+                                                     "FRITCHII_ONEF_SIGNAL_ON_R") != 0);
 }
 
 void CountSignalOnR() noexcept {
@@ -2412,6 +2430,11 @@ void NoteReportLandsAtLastPush(u64 device) noexcept {
     g.landing_pages[device >> 12] = number;
     g.landing_max = (std::max)(g.landing_max, number);
     g_report_landing_watch.store(true, std::memory_order_relaxed);
+}
+
+void NoteLandingAtLastPush() noexcept {
+    const u64 number = g.pushed;
+    g.landing_max = (std::max)(g.landing_max, number);
 }
 
 bool SoftReleaseOnE() noexcept {
@@ -2475,16 +2498,6 @@ FenceDecision PostFenceRefusal() noexcept {
 void CountSyncTargetSuperset() noexcept {
     g.sync_target_superset.fetch_add(1, std::memory_order_relaxed);
 }
-
-namespace {
-/// fable_b 19.6's "semaphore order": the last write's place per word (a direct-mapped table; a
-/// collision forgets the older word).
-struct SemOrderSlot {
-    std::atomic<u64> device{~u64{0}};
-    std::atomic<u64> place{};
-};
-std::array<SemOrderSlot, 4096> g_sem_order{};
-} // Anonymous namespace
 
 void NoteSemaphoreOrder(u64 device) noexcept {
     // E's place is after the packets it pushed (n, then 1); R's the packet it plays (n, then 0):

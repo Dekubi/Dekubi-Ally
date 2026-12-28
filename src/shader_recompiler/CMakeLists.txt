@@ -30,6 +30,7 @@ add_library(shader_recompiler STATIC
     backend/spirv/emit_spirv_warp.cpp
     backend/spirv/spirv_emit_context.cpp
     backend/spirv/spirv_emit_context.h
+    backend/spirv/ssbo_align_gate.h
     environment.h
     exception.h
     frontend/ir/abstract_syntax_list.h
@@ -64,6 +65,7 @@ add_library(shader_recompiler STATIC
     frontend/ampere/program_address_map.h
     frontend/maxwell/control_flow.cpp
     frontend/maxwell/control_flow.h
+    frontend/maxwell/geometry_passthrough.h
     frontend/maxwell/decode.cpp
     frontend/maxwell/decode.h
     frontend/maxwell/indirect_branch_table_track.cpp
@@ -194,16 +196,19 @@ add_library(shader_recompiler STATIC
     ir_opt/predicate_mask.h
     ir_opt/position_pass.cpp
     ir_opt/rescaling_pass.cpp
+    ir_opt/shared_memory_bounds_pass.cpp
     ir_opt/ssa_rewrite_pass.cpp
     ir_opt/texture_pass.cpp
     ir_opt/vendor_workaround_pass.cpp
     ir_opt/verification_pass.cpp
+    ir_opt/warp_shared_order_pass.cpp
     object_pool.h
     profile.h
     program_header.h
     runtime_info.h
     shader_info.h
     storage_write_extent.h
+    typeless_read_format.h
     varying_state.h)
 
 if (ENABLE_OPENGL)

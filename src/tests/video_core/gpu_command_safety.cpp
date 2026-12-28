@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <thread>
 #include <utility>
 #include <catch2/catch_test_macros.hpp>
 
@@ -11,6 +12,19 @@
 #include "tests/core/system_test_context.h"
 #include "video_core/host1x/syncpoint_manager.h"
 #include "video_core/memory_manager.h"
+#include "video_core/one_follower_stats.h"
+
+TEST_CASE("OneFollower counts only identified engine lock owners", "[gpu_command_safety]") {
+    using VideoCommon::OneFollower::Stats::IsEngineLockHolder;
+    const auto self = std::this_thread::get_id();
+    const std::thread::id empty{};
+
+    REQUIRE_FALSE(IsEngineLockHolder(empty, self, empty));
+    REQUIRE_FALSE(IsEngineLockHolder(empty, empty, empty));
+    REQUIRE_FALSE(IsEngineLockHolder(self, empty, empty));
+    REQUIRE(IsEngineLockHolder(self, self, empty));
+    REQUIRE(IsEngineLockHolder(self, empty, self));
+}
 
 TEST_CASE("GPU command ranges cannot walk past the address space", "[gpu_command_safety]") {
     ScopedSystemTestContext context;

@@ -39,6 +39,7 @@
 #include "video_core/fritchii_e_split_thread.h"
 #include "video_core/fritchii_price.h"
 #include "video_core/nx2_fastdraw_count.h"
+#include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
 #include "video_core/memstage_shadow.h"
 #include "video_core/memory_stage_link.h"
@@ -3181,6 +3182,10 @@ struct GpuSplit::PageWatch {
     }
 };
 
+// PageWatch must be complete when the owning unique_ptr is destroyed.
+GpuSplit::GpuSplit() = default;
+GpuSplit::~GpuSplit() = default;
+
 void GpuSplit::ClearPageWatch() {
     // Front only (or with the back stopped).
     if (page_watch) {
@@ -4666,6 +4671,14 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 link.NoteHookFlush();
                 available = limit();
             }
+            if (!ring_on && tick_requested.load(std::memory_order_relaxed) &&
+                tick_requested.exchange(false, std::memory_order_seq_cst)) [[unlikely]] {
+                {
+                    const ESplit::JoinScope esplit_join{ESplit::Join::Idle};
+                    system->GPU().TickWork();
+                }
+                available = limit();
+            }
             if (available == read_position) {
                 // Publish bumps `wake` when it sees back_waiting: read it before the last look
                 // at `published`, so a publish in between ends the wait at once. (The stage bumps
@@ -4673,9 +4686,10 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 back_waiting.store(true, std::memory_order_seq_cst);
                 const u32 seen = wake.load(std::memory_order_seq_cst);
                 available = limit();
-                // A request made after the hook ran (RequestIdleHook) runs it before sleeping.
+                // A request made after the hook ran (RequestIdleHook/RequestTick) runs before sleeping.
                 if (available == read_position && !stop_token.stop_requested() &&
                     !hook_requested.load(std::memory_order_seq_cst) &&
+                    !(!ring_on && tick_requested.load(std::memory_order_seq_cst)) &&
                     MemoryStageLink::RingActive() == ring_on &&
                     !(ring_on && link.BackRequestPending()) && !link.BackRingStartWanted()) {
                     timeline_span.Set(0, {"phase", 2});
@@ -5163,6 +5177,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                     const ESplit::JoinScope esplit_join{ESplit::Join::Idle}; // E's idle work
                     idle_hook(idle_argument);
                 }
+            }
+            if (!ring_on && tick_requested.load(std::memory_order_relaxed) &&
+                tick_requested.exchange(false, std::memory_order_seq_cst)) [[unlikely]] {
+                const ESplit::JoinScope esplit_join{ESplit::Join::Idle};
+                system->GPU().TickWork();
             }
             // Hand ring space back now and then while working through a long batch, and at once
             // when the front waits for this position (WaitForWriters).

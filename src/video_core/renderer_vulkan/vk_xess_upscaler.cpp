@@ -23,6 +23,8 @@
 #include <xess/xess_vk.h>
 #endif
 
+#include "video_core/vulkan_common/vendor_module.h"
+
 namespace Vulkan {
 namespace {
 
@@ -77,7 +79,7 @@ struct XessApi {
                 if (!std::filesystem::exists(path, ec)) {
                     continue;
                 }
-                HMODULE mod = LoadLibraryW(path.c_str());
+                HMODULE mod = VendorModule::Load(path, VendorModule::Publisher::Intel);
                 if (!mod) {
                     continue;
                 }
@@ -121,6 +123,8 @@ xess_quality_settings_t PickXessQuality(VkExtent2D render_size, VkExtent2D upsca
     switch (Settings::values.nvidia_dlss_quality.GetValue()) {
     case Settings::NvidiaDlssQuality::Native:
         return XESS_QUALITY_SETTING_AA;
+    case Settings::NvidiaDlssQuality::UltraQuality:
+        return XESS_QUALITY_SETTING_ULTRA_QUALITY;
     case Settings::NvidiaDlssQuality::Quality:
         return XESS_QUALITY_SETTING_QUALITY;
     case Settings::NvidiaDlssQuality::Balanced:

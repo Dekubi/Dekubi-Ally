@@ -28,8 +28,8 @@ enum class Supersession : u8 {
 /// in newer images that still hold GPU data (downloadable) and cleared their whole surface after
 /// its last write (full_write_tick): those bytes were rewritten, whatever was drawn since. One
 /// that only covers a part, or whose cover was not cleared whole, is Unproven and stays.
-template <typename Images>
-[[nodiscard]] Supersession ClassifySuperseded(const Images& images, const ImageBase& image) {
+template <typename Images, typename TrackedImage>
+[[nodiscard]] Supersession ClassifySuperseded(const Images& images, const TrackedImage& image) {
     constexpr ImageFlagBits Excluded =
         ImageFlagBits::Sparse | ImageFlagBits::SparseLayers | ImageFlagBits::SparseTiles |
         ImageFlagBits::Unbacked | ImageFlagBits::UnwrittenSparse | ImageFlagBits::Remapped |
@@ -43,7 +43,7 @@ template <typename Images>
     boost::container::small_vector<Span, 8> used_after;
     boost::container::small_vector<Span, 8> rewritten_after;
     for (const ImageId overlap_id : image.overlapping_images) {
-        const ImageBase& other = images[overlap_id];
+        const auto& other = images[overlap_id];
         if (other.last_use_frame <= image.last_use_frame ||
             True(other.flags & (Excluded | ImageFlagBits::CpuModified)) ||
             False(other.flags & ImageFlagBits::Registered)) {

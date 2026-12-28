@@ -20,6 +20,8 @@ add_library(video_core STATIC
     buffer_cache/buffer_cache_base.h
     buffer_cache/buffer_cache.cpp
     buffer_cache/buffer_cache.h
+    buffer_cache/fence_download_coverage.h
+    buffer_cache/readback_history.h
     buffer_cache/cache_inputs.h
     buffer_cache/mem_read_log.h
     buffer_cache/memory_tracker_base.h
@@ -132,6 +134,7 @@ add_library(video_core STATIC
     gpu.cpp
     gpu.h
     gpu_timestamp.h
+    mkw_wave_workaround.h
     gpu_split.cpp
     gpu_split.h
     gpu_thread.cpp
@@ -254,11 +257,23 @@ add_library(video_core STATIC
     renderer_vulkan/vk_fsr3_upscaler.h
     renderer_vulkan/vk_fsr4_upscaler.cpp
     renderer_vulkan/vk_fsr4_upscaler.h
+    renderer_vulkan/present/intel_presenter.cpp
+    renderer_vulkan/present/intel_presenter.h
+    renderer_vulkan/present/neural_rendering.cpp
+    renderer_vulkan/present/neural_rendering.h
+    renderer_vulkan/present/temporal_pass.cpp
+    renderer_vulkan/present/temporal_pass.h
+    renderer_vulkan/present/temporal_effects.cpp
+    renderer_vulkan/present/temporal_effects.h
+    renderer_vulkan/present/amd_frame_generation.cpp
+    renderer_vulkan/present/amd_frame_generation.h
     renderer_vulkan/vk_xess_upscaler.cpp
     renderer_vulkan/vk_xess_upscaler.h
     renderer_vulkan/vk_pssr_upscaler.cpp
     renderer_vulkan/vk_pssr_upscaler.h
     vulkan_common/ffx_files.h
+    vulkan_common/vendor_module.cpp
+    vulkan_common/vendor_module.h
     vulkan_common/ffx_runtime.cpp
     vulkan_common/ffx_runtime.h
     renderer_vulkan/vk_dlss_network_probe.cpp
@@ -715,6 +730,11 @@ if (ENABLE_NVIDIA_DLSS)
         vulkan_common/streamline_api.h
     )
     target_include_directories(video_core PRIVATE "${STREAMLINE_INCLUDE_DIR}")
+    set(DEKUBI_NGX_INCLUDE "${STREAMLINE_INCLUDE_DIR}/../external/ngx-sdk/include")
+    if (EXISTS "${DEKUBI_NGX_INCLUDE}/nvsdk_ngx_vk.h")
+        target_include_directories(video_core SYSTEM PRIVATE "${DEKUBI_NGX_INCLUDE}")
+        target_compile_definitions(video_core PRIVATE DEKUBI_NGX_HEADERS)
+    endif()
     target_link_libraries(video_core PRIVATE version wintrust crypt32)
     target_compile_definitions(video_core PUBLIC EGLANTINE_STREAMLINE)
     message(STATUS "NVIDIA DLSS through Streamline: ${STREAMLINE_INCLUDE_DIR}")

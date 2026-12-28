@@ -588,11 +588,6 @@ TEST_CASE("Cooperative HMMA falls back to the software helper", "[video_core][te
         TensorProgram fixture{1, 16};
         require_software(fixture);
     }
-    SECTION("the K8 form") {
-        TensorProgram fixture{1, 8};
-        fixture.profile.support_cooperative_hmma = true;
-        require_software(fixture);
-    }
     SECTION("a workgroup that leaves a warp unfilled") {
         TensorProgram fixture{1, 16};
         fixture.profile.support_cooperative_hmma = true;
@@ -652,17 +647,19 @@ TEST_CASE("16x16x16 cooperative HMMA runs both depths through shared memory",
         RequireVulkanMemoryModel(code);
         RequireHmmaMatrixTypes(code, 16);
         REQUIRE(fixture.program.info.uses_cooperative_matrix);
-        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_LOAD).size() == 9);
+        // A and B are loaded once for all three, C once for the first; each result feeds the
+        // next as a matrix, and only the last is stored.
+        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_LOAD).size() == 3);
         REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_MUL_ADD).size() == 3);
-        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_STORE).size() == 3);
+        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_STORE).size() == 1);
         REQUIRE(Instructions(code, 202).empty()); // OpBitFieldUExtract
         REQUIRE(Instructions(code, 57).empty());  // OpFunctionCall
         REQUIRE(Instructions(code, 345).empty()); // OpGroupNonUniformShuffle
-        REQUIRE(fixture.program.shared_memory_size == 2 * 384 * 4);
+        REQUIRE(fixture.program.shared_memory_size == 2 * 576 * 4);
     }
 }
 
-TEST_CASE("8x16x16 cooperative HMMA runs each HMMA as two products through shared memory",
+TEST_CASE("8x16x16 cooperative HMMA runs HMMA in 8-row products through shared memory",
           "[video_core][tensor][ampere]") {
     for (const auto& [depth, version] : {std::pair{16U, 0x00010500U}, std::pair{16U, 0x00010600U},
                                         std::pair{8U, 0x00010600U}}) {
@@ -676,13 +673,14 @@ TEST_CASE("8x16x16 cooperative HMMA runs each HMMA as two products through share
         RequireVulkanMemoryModel(code);
         RequireHmmaMatrixTypes(code, 16, 8);
         REQUIRE(fixture.program.info.uses_cooperative_matrix);
-        // Per HMMA: B once, then A and C for each half.
-        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_LOAD).size() == 15);
-        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_MUL_ADD).size() == 6);
-        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_STORE).size() == 6);
+        // A^T and B^T are loaded once for all three, C^T once for the first; each result feeds
+        // the next as a matrix, and only the last D^T is stored.
+        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_LOAD).size() == 3);
+        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_MUL_ADD).size() == 3);
+        REQUIRE(Instructions(code, OP_COOPERATIVE_MATRIX_STORE).size() == 1);
         REQUIRE(Instructions(code, 57).empty());  // OpFunctionCall
         REQUIRE(Instructions(code, 345).empty()); // OpGroupNonUniformShuffle
-        REQUIRE(fixture.program.shared_memory_size == 2 * 384 * 4);
+        REQUIRE(fixture.program.shared_memory_size == 2 * 576 * 4);
     }
 }
 

@@ -25,6 +25,9 @@ class PartitionFilesystem;
 
 enum class ContentRecordType : u8;
 
+/// Choose an application for automatic launch without masking an explicit title request.
+u64 DefaultNspProgram(const std::map<u64, Loader::ResultStatus>& programs, size_t index);
+
 class NSP : public ReadOnlyVfsDirectory {
 public:
     explicit NSP(VirtualFile file_, u64 title_id = 0, std::size_t program_index_ = 0);
@@ -73,6 +76,7 @@ private:
 
     bool extracted = false;
     Loader::ResultStatus status;
+    Loader::ResultStatus nca_error;
     std::map<u64, Loader::ResultStatus> program_status;
 
     std::shared_ptr<PartitionFilesystem> pfs;

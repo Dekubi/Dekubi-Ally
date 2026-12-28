@@ -19,7 +19,7 @@ namespace VideoCommon {
 /// OoT's picture this session, for the status bar: the upscaler that really runs and its sizes.
 /// The rasterizer publishes it once when it picks OoT's upscaler (the "Ocarina temporal: output"
 /// log line); empty before that and outside OoT. Backend: 1 the game's own, 2 FSR 3.1, 3 FSR 4,
-/// 4 DLSS. A 0 output means no upscaler (the resolution setting applies).
+/// 4 DLSS, 5 XeSS, 6 native PSSR. A 0 output means no upscaler.
 struct OcarinaPicture {
     std::uint32_t backend;
     std::uint32_t input_height;
@@ -391,7 +391,8 @@ constexpr OcarinaUpscaleBackend SelectOcarinaUpscaler(Settings::OotAntiAliasing 
         return xess_available ? OcarinaUpscaleBackend::Xess : OcarinaUpscaleBackend::Fsr;
     }
     const bool fsr = OcarinaFsrChosen(choice);
-    return SelectOcarinaUpscaler(fsr, dlss_enabled && !fsr, dlss_available, override);
+    const bool dlss = choice == Settings::OotAntiAliasing::Dlss || (dlss_enabled && !fsr);
+    return SelectOcarinaUpscaler(fsr, dlss, dlss_available, override);
 }
 
 /// EDEN_NX2_DLSS_JITTER (boot): overrides the "DLSS jitter" setting. Unset: the setting (on by
@@ -469,6 +470,9 @@ inline float OcarinaFsrLodBias(OcarinaUpscaleBackend backend, bool dlss_jitter =
     if (backend == OcarinaUpscaleBackend::Fsr) {
         return -1.58f;
     }
+    if (backend == OcarinaUpscaleBackend::Xess) {
+        return -0.58f;
+    }
     return backend == OcarinaUpscaleBackend::Dlss && dlss_jitter ? -0.58f : 0.0f;
 }
 
@@ -484,6 +488,9 @@ inline float OcarinaLodBiasForSizes(OcarinaUpscaleBackend backend, unsigned rend
                                   static_cast<float>(output_size));
     if (backend == OcarinaUpscaleBackend::Fsr) {
         return ratio - 1.0f;
+    }
+    if (backend == OcarinaUpscaleBackend::Xess) {
+        return ratio;
     }
     if (!dlss_jitter) {
         return 0.0f;

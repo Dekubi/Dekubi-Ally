@@ -20,8 +20,10 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
+#include "common/uint128.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
+#include "core/host_wait_margin.h"
 #include "core/hle/kernel/nx2_thread_stats.h"
 #include "video_core/nx2_debug_control.h"
 
@@ -169,6 +171,7 @@ struct TimerStats {
     std::string worst_late_name;
 };
 thread_local TimerStats t_timer_stats;
+thread_local HostWaitMargin t_host_wait_margin;
 
 void NoteCallback(const EventType& type, s64 began, s64 ended, s64 late) {
     TimerStats& s = t_timer_stats;
@@ -246,6 +249,43 @@ constexpr u32 CpuClockTargetMhz(Settings::CpuClock clock) {
     default:
         return CPU_CLOCK_BASE_MHZ;
     }
+}
+
+s64 GuestNsToHostNs(s64 guest_ns) {
+    if (guest_ns <= 0) {
+        return guest_ns;
+    }
+
+#if defined(HAS_NCE)
+    return guest_ns;
+#endif
+
+    // The guest controls the value, so the products go through the 128-bit helper instead of a
+    // plain signed multiply. Guard against u64 overflow (and MSVC _udiv128 traps) before dividing.
+    const auto scaled_by = [](s64 value, u64 numerator, u64 denominator) -> s64 {
+        constexpr u64 max_s64 = static_cast<u64>((std::numeric_limits<s64>::max)());
+        if (numerator > denominator &&
+            static_cast<u64>(value) >
+                Common::MultiplyAndDivide64(max_s64, denominator, numerator)) {
+            return (std::numeric_limits<s64>::max)();
+        }
+        const u64 scaled =
+            Common::MultiplyAndDivide64(static_cast<u64>(value), numerator, denominator);
+        return static_cast<s64>((std::min)(scaled, max_s64));
+    };
+
+    // Inverse of the scale GetClockTicks() applies to the counter the guest reads.
+    s64 host_ns = guest_ns;
+    if (const u32 target = CpuClockTargetMhz(Settings::values.cpu_clock.GetValue());
+        target != CPU_CLOCK_BASE_MHZ) {
+        host_ns = scaled_by(host_ns, CPU_CLOCK_BASE_MHZ, target);
+    }
+    const u16 limit = Settings::SpeedLimit();
+    if (Settings::values.sync_core_speed.GetValue() && limit > 0) {
+        host_ns = scaled_by(host_ns, limit, 100);
+    }
+    // Never truncate a positive guest timeout to 0 (SVC callers treat non-positive as infinite).
+    return (std::max)(host_ns, s64{1});
 }
 
 std::atomic<u64> g_inline_cntpct_factor{};
@@ -369,8 +409,8 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                         // EXP75: a precise event due within the spin window: spin to the next
                         // event (never later than that precise one), else wake on the OS timer
                         // that far ahead of it. A Wake (an earlier event scheduled) ends the spin.
-                        if (const s64 spin_window = TimerSpinNs();
-                            spin_window > 0 && wait_time > 0 &&
+                        const s64 spin_window = TimerSpinNs();
+                        if (spin_window > 0 && wait_time > 0 &&
                             next_precise_ns != (std::numeric_limits<s64>::max)()) {
                             const s64 precise_in = next_precise_ns - now_ns;
                             s64 spin_ns = spin_window;
@@ -403,9 +443,30 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                                 continue;
                             }
                             wait_time = (std::min)(wait_time, precise_in - spin_ns);
+                        } else if (spin_window == 0 && wait_time > 0 &&
+                                   next_precise_ns != (std::numeric_limits<s64>::max)()) {
+                            const s64 margin = t_host_wait_margin.Get(now_ns);
+                            const s64 precise_in = next_precise_ns - now_ns;
+                            if (margin > 0 && precise_in <= margin) {
+                                PlaceTimerSpin();
+                                const u32 seen = wake_count.load(std::memory_order_acquire);
+                                s64 spun_until = now_ns;
+                                while ((spun_until = GetGlobalTimeNs().count()) < *next_time &&
+                                       wake_count.load(std::memory_order_acquire) == seen &&
+                                       !paused && !stop_token.stop_requested()) {
+                                    SpinPause();
+                                }
+                                const s64 spun = spun_until - now_ns;
+                                NoteSpin(spun);
+                                t_host_wait_margin.OnPreciseWait(spun);
+                                continue;
+                            }
+                            wait_time = (std::min)(wait_time, precise_in - margin);
                         }
                         if (wait_time > 0) {
                             ++t_timer_stats.waits;
+                            const s64 wake_target = now_ns + wait_time;
+                            const u32 wake_before = wake_count.load(std::memory_order_acquire);
 #ifdef _WIN32
                             // A high resolution timer keeps the guest's events (vsync among them)
                             // on time even where Windows doesn't honour our timer resolution
@@ -414,6 +475,11 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                                     hires_timer, wake_handle, std::chrono::nanoseconds(wait_time)))
 #endif
                                 event.WaitFor(std::chrono::nanoseconds(wait_time));
+                            if (spin_window == 0 &&
+                                wake_count.load(std::memory_order_acquire) == wake_before) {
+                                t_host_wait_margin.OnOversleep(GetGlobalTimeNs().count() -
+                                                               wake_target);
+                            }
                         }
                     } else {
                         // Queue is empty, wait until another event is scheduled and signals us to
@@ -640,12 +706,10 @@ std::optional<s64> CoreTiming::Advance() {
 
     // The earliest precise event (the heap orders by time only; a few dozen events at most).
     next_precise_ns = (std::numeric_limits<s64>::max)();
-    if (TimerSpinNs() > 0) {
-        for (const Event& queued : event_queue) {
-            if (queued.time < next_precise_ns) {
-                if (const auto type = queued.type.lock(); type && type->precise) {
-                    next_precise_ns = queued.time;
-                }
+    for (const Event& queued : event_queue) {
+        if (queued.time < next_precise_ns) {
+            if (const auto type = queued.type.lock(); type && type->precise) {
+                next_precise_ns = queued.time;
             }
         }
     }

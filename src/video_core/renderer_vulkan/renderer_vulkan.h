@@ -17,6 +17,7 @@
 #endif
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
+#include "video_core/renderer_vulkan/present/temporal_effects.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
@@ -105,6 +106,7 @@ private:
     MemoryAllocator memory_allocator;
     StateTracker state_tracker;
     Scheduler scheduler;
+    Temporal::Effects temporal_effects;
     Swapchain swapchain;
     PresentManager present_manager;
     BlitScreen blit_swapchain;
@@ -114,6 +116,7 @@ private:
     std::optional<TurboMode> turbo_mode;
 #ifdef HAS_LSFG
     FrameGen frame_gen;
+    u64 generated_submissions{};
 #endif
 
     Frame applet_frame;

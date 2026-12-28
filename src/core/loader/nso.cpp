@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -148,9 +151,14 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                     // ZBIC compression
                     const int r = Common::Compression::DecompressDataZBIC(
                         std::span<u8>{decompressed_size}.first(nso_header.segments[i].size),
-                        std::span<const u8>{compressed_data}.first(nso_header.segments_compressed_size[i])
-                    );
-                    ASSERT(r > 0);
+                        std::span<const u8>{compressed_data}.first(
+                            nso_header.segments_compressed_size[i]));
+                    // Eglantine NX2: reject failed or short ZBIC segments.
+                    if (r < 0 || static_cast<u64>(r) != nso_header.segments[i].size) {
+                        LOG_ERROR(Loader, "{}: ZBIC segment {} decompressed to {} of {} bytes",
+                                  nso_file.GetName(), i, r, nso_header.segments[i].size);
+                        return std::nullopt;
+                    }
                 } else {
                     // LZ4 compression
                     int r = Common::Compression::DecompressDataLZ4(

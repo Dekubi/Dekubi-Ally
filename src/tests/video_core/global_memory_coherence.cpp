@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <span>
@@ -21,6 +22,35 @@
 
 namespace {
 using namespace Shader;
+
+struct GlobalInlineMode {
+    std::string previous;
+    bool existed{};
+
+    explicit GlobalInlineMode(const char* mode) {
+        if (const char* value = std::getenv("EDEN_NX2_SPIRV_INLINE_GLOBALS")) {
+            previous = value;
+            existed = true;
+        }
+        Set(mode);
+    }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_NX2_SPIRV_INLINE_GLOBALS", value ? value : "");
+#else
+        if (value) {
+            setenv("EDEN_NX2_SPIRV_INLINE_GLOBALS", value, 1);
+        } else {
+            unsetenv("EDEN_NX2_SPIRV_INLINE_GLOBALS");
+        }
+#endif
+    }
+
+    ~GlobalInlineMode() {
+        Set(existed ? previous.c_str() : nullptr);
+    }
+};
 
 class TestEnvironment final : public Environment {
 public:
@@ -386,6 +416,7 @@ TEST_CASE("Global fallback backends address sparse guest slots through compact b
 
 TEST_CASE("SPIR-V global memory helpers are emitted as DontInline functions",
           "[video_core][spirv][global_memory]") {
+    GlobalInlineMode mode{"0"};
     Program fixture;
     auto& info = fixture.program.info;
     info.used_storage_buffer_types = IR::Type::U32;

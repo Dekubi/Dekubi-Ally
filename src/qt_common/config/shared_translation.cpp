@@ -171,8 +171,9 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, nvidia_dlss_quality, tr("Upscaler quality:"),
            tr("Sets the quality preset for NVIDIA DLSS, PSSR (FSR 4 INT8 Vulkan), Intel XeSS, AMD "
               "FSR 4, and AMD FSR 3.1. Automatic picks the mode from the game's resolution; Native "
-              "(AA / DLAA) renders at full resolution; Quality/Balanced/Performance/Ultra "
-              "Performance lower internal 3D render resolution for higher FPS."));
+              "(AA / DLAA) renders at full resolution. Ultra Quality requests the higher quality "
+              "mode on XeSS and DLSS where supported. Other upscalers use the Quality render "
+              "step. Lower presets reduce internal resolution for higher performance."));
     INSERT(Settings, anti_aliasing, tr("Anti-aliasing:"),
            tr("The anti-aliasing method to use.\nSMAA offers the best quality.\nFXAA "
               "can produce a more stable picture in lower resolutions."));
@@ -504,6 +505,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
     translations->insert({Settings::EnumMetadata<Settings::NvidiaDlssQuality>::Index(),
                           {PAIR(NvidiaDlssQuality, Automatic, tr("Automatic")),
                            PAIR(NvidiaDlssQuality, Native, tr("Native (AA / DLAA)")),
+                           PAIR(NvidiaDlssQuality, UltraQuality, tr("Ultra Quality")),
                            PAIR(NvidiaDlssQuality, Quality, tr("Quality")),
                            PAIR(NvidiaDlssQuality, Balanced, tr("Balanced")),
                            PAIR(NvidiaDlssQuality, Performance, tr("Performance")),

@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "common/polyfill_thread.h"
 
@@ -49,7 +50,7 @@ public:
      * @param buffer_func - Function to be called on signal.
      * @return Result code.
      */
-    Result SetOutManager(BufferEventFunc buffer_func);
+    Result SetOutManager(const void* owner, BufferEventFunc buffer_func);
 
     /**
      * Register the in manager, keeping a function to be called when the in event is signalled.
@@ -57,13 +58,13 @@ public:
      * @param buffer_func - Function to be called on signal.
      * @return Result code.
      */
-    Result SetInManager(BufferEventFunc buffer_func);
+    Result SetInManager(const void* owner, BufferEventFunc buffer_func);
 
     /**
      * Unregister a manager before it is destroyed. Waits for any callback to it in progress, so the
      * thread never calls into a destroyed manager (services shut down before the audio core).
      */
-    void ClearManager(Event::Type type);
+    void ClearManager(Event::Type type, const void* owner);
 
     /**
      * Set an event to signalled, and signal the thread.
@@ -79,7 +80,11 @@ private:
     /// Events to be set and signalled
     Event events{};
     /// Callbacks for each manager
-    std::array<BufferEventFunc, 3> buffer_events{};
+    struct Registration {
+        const void* owner{};
+        BufferEventFunc func{};
+    };
+    std::array<std::vector<Registration>, 3> buffer_events{};
     /// General lock
     std::mutex lock{};
     /// Main thread for waiting and callbacks

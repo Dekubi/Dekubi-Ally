@@ -23,9 +23,15 @@
 #include "video_core/vulkan_common/streamline_api.h"
 
 #include <sl_security.h>
+#include <sl_dlss_g.h>
+#include <sl_reflex.h>
+#include <sl_pcl.h>
+#include "video_core/renderer_vulkan/present/temporal_effects.h"
 
 #include <softpub.h>
 #include <wintrust.h>
+
+#include "video_core/vulkan_common/vendor_module.h"
 
 namespace Vulkan::Streamline {
 namespace {
@@ -35,6 +41,7 @@ namespace {
 constexpr const char* PROJECT_ID = "8d3e2f9a-6b41-4c7e-9a52-1f0c3b7d5e64";
 constexpr const wchar_t* INTERPOSER = L"sl.interposer.dll";
 constexpr const wchar_t* MODEL = L"nvngx_dlss.dll";
+constexpr const wchar_t* NEURAL_MODEL = L"nvngx_dlssnr.dll";
 // The first DLSS with preset K.
 constexpr u32 MIN_DLSS_MAJOR = 310;
 
@@ -49,6 +56,18 @@ struct State {
     std::vector<std::string> device_extensions;
     bool started{};
     bool attached{};
+    bool request_fg{};
+    bool fg_ready{};
+    bool fg_active{};
+    bool fg_failed{};
+    u32 graphics{}, compute{}, first_queue{};
+    sl::FrameToken* evaluation{};
+    sl::FrameToken* presenting{};
+    PFun_slDLSSGSetOptions* set_fg{};
+    PFun_slDLSSGGetState* query_fg{};
+    PFun_slReflexSetOptions* reflex{};
+    PFun_slReflexSleep* sleep{};
+    PFun_slPCLSetMarker* marker{};
 };
 
 State& GetState() {
@@ -195,7 +214,7 @@ bool Load(State& state, const std::filesystem::path& path) {
                   Common::FS::PathToUTF8String(path));
         return false;
     }
-    state.module = LoadLibraryW(path.c_str());
+    state.module = VendorModule::Load(path, VendorModule::Publisher::Nvidia);
     if (!state.module) {
         LOG_ERROR(Render_Vulkan, "Could not load {} (error {})", Common::FS::PathToUTF8String(path),
                   GetLastError());
@@ -240,35 +259,16 @@ bool IsStreamlineModule(const std::filesystem::path& path) {
 }
 
 bool IsSignedByNvidia(const std::filesystem::path& path) {
-    const std::wstring file_path = std::filesystem::absolute(path).wstring();
-    WINTRUST_FILE_INFO file{};
-    file.cbStruct = sizeof(file);
-    file.pcwszFilePath = file_path.c_str();
-    WINTRUST_DATA data{};
-    data.cbStruct = sizeof(data);
-    data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_NONE;
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.pFile = &file;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    bool valid = WinVerifyTrust(nullptr, &action, &data) == ERROR_SUCCESS;
-    if (valid) {
-        CRYPT_PROVIDER_DATA* const provider = WTHelperProvDataFromStateData(data.hWVTStateData);
-        CRYPT_PROVIDER_SGNR* const signer =
-            provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
-        CRYPT_PROVIDER_CERT* const cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
-        wchar_t name[128]{};
-        valid = cert &&
-                CertGetNameStringW(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, name,
-                                   static_cast<DWORD>(std::size(name))) > 1 &&
-                std::wstring_view{name} == L"NVIDIA Corporation";
-    }
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(nullptr, &action, &data);
-    return valid;
+    return VendorModule::Trusted(path, VendorModule::Publisher::Nvidia);
 }
+
+namespace {
+// Streamline can discover helpers next to both the loader and a custom model. A missing
+// optional runtime is normal. Never pass a directory containing an untrusted one to SL.
+bool TrustedOptionalModules(const std::filesystem::path& dir) {
+    return VendorModule::TrustedPlugins(dir, VendorModule::Publisher::Nvidia);
+}
+} // Anonymous namespace
 
 DlssFiles FindDlssFiles() {
     DlssFiles files;
@@ -292,7 +292,7 @@ DlssFiles FindDlssFiles() {
     const std::string chosen = Settings::values.nvidia_dlss_version.GetValue();
     if (!chosen.empty() && chosen != "auto") {
         for (const auto& m : GetAvailableDlssModels()) {
-            if (m.id == chosen) {
+            if (m.id == chosen && m.ready) {
                 files.active_version_name = m.name;
                 if (!m.version.empty()) {
                     files.model_version = m.version;
@@ -324,10 +324,7 @@ std::vector<DlssModelEntry> GetAvailableDlssModels() {
     files.model_version = VersionText(files.model);
     files.app_model_version = VersionText(files.app_model);
 
-    std::string auto_ver = files.app_model_version;
-    if (auto_ver.empty()) {
-        auto_ver = files.model_version;
-    }
+    const auto& auto_ver = files.model.empty() ? files.app_model_version : files.model_version;
     models.push_back({
         .id = "auto",
         .name = auto_ver.empty() ? "Auto (Newest / NVIDIA App)"
@@ -344,26 +341,32 @@ std::vector<DlssModelEntry> GetAvailableDlssModels() {
             const auto& path = entry.path();
             if (entry.is_directory(ec)) {
                 const auto target = path / MODEL;
-                const auto nr_target = path / L"nvngx_dlssnr.dll";
+                const auto nr_target = path / NEURAL_MODEL;
                 const bool has_dll = std::filesystem::is_regular_file(target, ec);
                 const bool has_nr_dll = std::filesystem::is_regular_file(nr_target, ec);
-                const std::string ver = has_dll ? VersionText(target)
-                                                : (has_nr_dll ? VersionText(nr_target) : std::string{});
+                // MKW-THWOMP uses a separate NGX feature for Neural Rendering. The
+                // Streamline SR entry point cannot evaluate a standalone NR model.
+                const bool ready = has_dll && IsSignedByNvidia(target) && TrustedOptionalModules(path);
+                const std::string ver = ready ? VersionText(target) : std::string{};
                 const std::string stem = Common::FS::PathToUTF8String(path.filename());
-                const std::string display_stem =
-                    stem == "DLSS 5" ? (has_nr_dll ? "DLSS 5 Neural Rendering" : "DLSS 5 (Experimental)")
-                                     : stem;
-                const bool ready = has_dll || has_nr_dll;
+                const std::string display_stem = stem == "DLSS 5" ? "DLSS 5 (Super Resolution)" : stem;
+                const char* reason = has_dll ? "signature check failed"
+                                     : has_nr_dll ? "Neural Rendering only, no SR model"
+                                                  : "needs nvngx_dlss.dll";
                 models.push_back({
                     .id = stem,
                     .name = ready
                                 ? (ver.empty() ? display_stem : fmt::format("{} ({})", display_stem, ver))
-                                : fmt::format("{} (drop nvngx_dlss.dll / nvngx_dlssnr.dll here)", display_stem),
+                                : fmt::format("{} ({})", stem, reason),
                     .version = ver,
                     .path = path,
                     .ready = ready,
                 });
             } else if (entry.is_regular_file(ec) && path.extension() == L".dll") {
+                if (_wcsicmp(path.filename().c_str(), NEURAL_MODEL) == 0 ||
+                    !IsSignedByNvidia(path)) {
+                    continue;
+                }
                 const std::string ver = VersionText(path);
                 const std::string stem = Common::FS::PathToUTF8String(path.stem());
                 models.push_back({
@@ -417,10 +420,16 @@ bool Start() {
     if (state.started) {
         return true;
     }
-    if (!Settings::values.nvidia_dlss.GetValue()) {
+    const char* const native = std::getenv("DEKUBI_NATIVE_FG");
+    state.request_fg = native && std::string_view{native} == "1" && Settings::FrameGenActive() &&
+                       Settings::values.frame_gen_type.GetValue() == Settings::FrameGenType::DlssG;
+    state.graphics = state.compute = state.first_queue = 0;
+    state.fg_active = state.fg_failed = state.fg_ready = false;
+    state.evaluation = state.presenting = nullptr;
+    if (!state.request_fg && !Settings::values.nvidia_dlss.GetValue()) {
         return false;
     }
-    if (!state.module) {
+    {
         const DlssFiles files = FindDlssFiles();
         if (files.interposer.empty()) {
             LOG_WARNING(Render_Vulkan,
@@ -429,7 +438,13 @@ bool Start() {
                         Common::FS::PathToUTF8String(files.folder));
             return false;
         }
-        if (!Load(state, files.interposer)) {
+        // Keep the interposer resident, but reselect the model on every game restart.
+        if (state.module && std::filesystem::path{state.plugin_dir} != files.folder) {
+            LOG_WARNING(Render_Vulkan, "Streamline loader path changed, restart Dekubi Ally to switch");
+            return false;
+        }
+        if (!TrustedOptionalModules(files.folder) ||
+            (!state.module && !Load(state, files.interposer))) {
             return false;
         }
         state.plugin_dir = files.folder.wstring();
@@ -455,7 +470,8 @@ bool Start() {
                     LOG_INFO(Render_Vulkan, "Using custom DLSS '{}' from {}", chosen,
                              Common::FS::PathToUTF8String(custom_path));
                 }
-            } else if (std::filesystem::is_regular_file(custom_path, ec)) {
+            } else if (std::filesystem::is_regular_file(custom_path, ec) &&
+                       IsSignedByNvidia(custom_path)) {
                 const auto active_dir = UserFolder() / L"active";
                 const auto target = active_dir / MODEL;
                 std::filesystem::create_directories(active_dir, ec);
@@ -487,20 +503,47 @@ bool Start() {
         }
     }
 
+    if (!state.model_dir.empty() && !TrustedOptionalModules(state.model_dir)) {
+        return false;
+    }
+
     // Streamline's plugins come from the loader's folder or the NVIDIA app's downloads (OTA); the
     // DLSS model from the loader's folder, else the NVIDIA app's copy.
     const wchar_t* plugin_paths[] = {state.plugin_dir.c_str(), state.model_dir.c_str()};
-    const sl::Feature features[] = {sl::kFeatureDLSS};
+    if (state.request_fg) {
+        for (auto* name : {L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll", L"nvngx_dlssg.dll"}) {
+            if (!IsSignedByNvidia(std::filesystem::path{state.plugin_dir} / name)) {
+                state.request_fg = false;
+                break;
+            }
+        }
+        state.request_fg &= Resolve(state.module, "slSetTagForFrame", state.api.tag_frame);
+        if (!state.request_fg) {
+            LOG_WARNING(Render_Vulkan, "DLSS-G requires the signed FG, Reflex and PCL modules");
+            if (!Settings::values.nvidia_dlss.GetValue()) return false;
+        }
+    }
+    const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex,
+                                    sl::kFeaturePCL};
     sl::Preferences preferences{};
     preferences.logLevel = LogLevel() >= 2 ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
     preferences.logMessageCallback = LogFromStreamline;
     preferences.pathsToPlugins = plugin_paths;
     preferences.numPathsToPlugins = state.model_dir.empty() ? 1 : 2;
     preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking |
-                        sl::PreferenceFlags::eUseManualHooking | sl::PreferenceFlags::eAllowOTA |
-                        sl::PreferenceFlags::eLoadDownloadedPlugins;
+                        sl::PreferenceFlags::eUseManualHooking;
+    const char* const disable_ota = std::getenv("DEKUBI_DISABLE_STREAMLINE_OTA");
+    if (disable_ota && std::string_view{disable_ota} == "1") {
+        LOG_INFO(Render_Vulkan, "Streamline OTA disabled for this process");
+    } else {
+        preferences.flags = preferences.flags | sl::PreferenceFlags::eAllowOTA |
+                            sl::PreferenceFlags::eLoadDownloadedPlugins;
+    }
     preferences.featuresToLoad = features;
-    preferences.numFeaturesToLoad = 1;
+    preferences.numFeaturesToLoad = state.request_fg ? 4 : 1;
+    if (state.request_fg) {
+        preferences.flags = preferences.flags | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+    }
     preferences.engine = sl::EngineType::eCustom;
     preferences.engineVersion = "1.0";
     preferences.projectId = PROJECT_ID;
@@ -533,6 +576,33 @@ bool Start() {
     state.device_extensions =
         Names(requirements.vkNumDeviceExtensions, requirements.vkDeviceExtensions);
     // The KHR and EXT buffer device address extensions can't both be enabled.
+    if (state.request_fg) {
+        const auto append = [](auto& dst, const auto& names) {
+            for (const auto& name : names) {
+                if (std::ranges::find(dst, name) == dst.end()) dst.push_back(name);
+            }
+        };
+        for (auto feature : {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL}) {
+            sl::FeatureRequirements q{};
+            if (api.get_feature_requirements(feature, q) != sl::Result::eOk ||
+                q.vkNumOpticalFlowQueuesRequired || q.vkNumGraphicsQueuesRequired > 2 ||
+                q.vkNumComputeQueuesRequired > 2 ||
+                !std::ranges::all_of(Names(q.vkNumFeatures12, q.vkFeatures12), [](const auto& f) {
+                    return f == "bufferDeviceAddress" || f == "timelineSemaphore";
+                }) ||
+                !std::ranges::all_of(Names(q.vkNumFeatures13, q.vkFeatures13), [](const auto& f) {
+                    return f == "synchronization2";
+                })) {
+                LOG_WARNING(Render_Vulkan, "Unsupported Streamline FG device requirements");
+                api.shutdown();
+                return false;
+            }
+            append(state.instance_extensions, Names(q.vkNumInstanceExtensions, q.vkInstanceExtensions));
+            append(state.device_extensions, Names(q.vkNumDeviceExtensions, q.vkDeviceExtensions));
+            state.graphics += q.vkNumGraphicsQueuesRequired;
+            state.compute += q.vkNumComputeQueuesRequired;
+        }
+    }
     const auto& device_extensions = state.device_extensions;
     if (std::ranges::find(device_extensions, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) !=
         device_extensions.end()) {
@@ -563,6 +633,20 @@ std::vector<std::string> DeviceExtensions() {
     return state.started ? state.device_extensions : std::vector<std::string>{};
 }
 
+u32 ReserveQueues(u32 base, const VkQueueFamilyProperties& family, bool features) {
+    auto& state = GetState();
+    if (!state.started || !state.request_fg) return base;
+    const u32 total = base + state.graphics + state.compute;
+    if (!features || !(family.queueFlags & VK_QUEUE_COMPUTE_BIT) ||
+        total > family.queueCount || total > 8) {
+        LOG_WARNING(Render_Vulkan, "Insufficient independent queues or features for DLSS-G");
+        Stop();
+        return base;
+    }
+    state.first_queue = base;
+    return total;
+}
+
 bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
                   u32 graphics_family, vk::DeviceDispatch& dld) {
     State& state = GetState();
@@ -575,6 +659,10 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
     info.physicalDevice = physical;
     info.computeQueueFamily = graphics_family;
     info.graphicsQueueFamily = graphics_family;
+    if (state.request_fg) {
+        if (state.graphics) info.graphicsQueueIndex = state.first_queue;
+        if (state.compute) info.computeQueueIndex = state.first_queue + state.graphics;
+    }
     if (const sl::Result result = state.api.set_vulkan_info(info); result != sl::Result::eOk) {
         LOG_ERROR(Render_Vulkan, "Streamline did not take the Vulkan device (result {})",
                   static_cast<int>(result));
@@ -593,10 +681,12 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
         return false;
     }
     // Manual hooking: Streamline does its per-frame work in these.
+    bool hooks_ok = true;
     const auto hook = [&](auto& function, const char* name) {
         if (const FARPROC proxy = GetProcAddress(state.module, name)) {
             function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(proxy);
         } else {
+            hooks_ok = false;
             LOG_WARNING(Render_Vulkan, "sl.interposer.dll has no {}", name);
         }
     };
@@ -607,13 +697,187 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
     hook(dld.vkQueuePresentKHR, "vkQueuePresentKHR");
     hook(dld.vkDeviceWaitIdle, "vkDeviceWaitIdle");
     state.attached = true;
+    if (state.request_fg && hooks_ok) {
+        const auto bind = [&](sl::Feature feature, const char* name, auto& entry) {
+            void* address{};
+            if (state.api.is_feature_supported(feature, adapter) != sl::Result::eOk ||
+                state.api.get_feature_function(feature, name, address) != sl::Result::eOk ||
+                !address) return false;
+            entry = reinterpret_cast<std::remove_reference_t<decltype(entry)>>(address);
+            return true;
+        };
+        state.fg_ready = bind(sl::kFeatureDLSS_G, "slDLSSGSetOptions", state.set_fg) &&
+                         bind(sl::kFeatureDLSS_G, "slDLSSGGetState", state.query_fg) &&
+                         bind(sl::kFeatureReflex, "slReflexSetOptions", state.reflex) &&
+                         bind(sl::kFeatureReflex, "slReflexSleep", state.sleep) &&
+                         bind(sl::kFeaturePCL, "slPCLSetMarker", state.marker);
+        LOG_INFO(Render_Vulkan, "Streamline DLSS-G adapter and hooks ready: {}", state.fg_ready);
+    }
     LOG_INFO(Render_Vulkan, "NVIDIA DLSS is available through Streamline");
     return true;
 }
 
+bool HasFrameGeneration() {
+    return GetState().fg_ready;
+}
+
+sl::Result GetRenderToken(sl::FrameToken*& frame, u32 index) {
+    auto& s = GetState();
+    const auto status = s.api.get_new_frame_token(frame, s.fg_ready ? nullptr : &index);
+    if (s.fg_ready) s.evaluation = status == sl::Result::eOk ? frame : nullptr;
+    return status;
+}
+
+void CancelGeneration() {
+    auto& s = GetState();
+    s.evaluation = s.presenting = nullptr;
+    if (!s.fg_active) return;
+    const sl::ViewportHandle viewport{0u};
+    sl::DLSSGOptions off{};
+    if (s.set_fg(viewport, off) != sl::Result::eOk) {
+        s.fg_failed = true;
+        LOG_ERROR(Render_Vulkan, "Streamline rejected the request to suspend generation");
+        return; // Keep the active state until a retry actually succeeds.
+    }
+    s.reflex(sl::ReflexOptions{});
+    s.fg_active = false;
+}
+
+namespace {
+sl::float4x4 Identity() {
+    sl::float4x4 matrix;
+    matrix.setRow(0, {1.0f, 0.0f, 0.0f, 0.0f});
+    matrix.setRow(1, {0.0f, 1.0f, 0.0f, 0.0f});
+    matrix.setRow(2, {0.0f, 0.0f, 1.0f, 0.0f});
+    matrix.setRow(3, {0.0f, 0.0f, 0.0f, 1.0f});
+    return matrix;
+}
+
+sl::Resource GenerationResource(const Temporal::Texture& image) {
+    sl::Resource resource{sl::ResourceType::eTex2d, *image.image, nullptr, *image.view,
+                          static_cast<u32>(VK_IMAGE_LAYOUT_GENERAL)};
+    resource.width = image.size.width;
+    resource.height = image.size.height;
+    resource.nativeFormat = static_cast<u32>(image.format);
+    resource.mipLevels = resource.arrayLayers = 1;
+    resource.flags = 0;
+    resource.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return resource;
+}
+} // namespace
+
+// The render worker owns the tags until WaitWorker. Synchronous present then owns the
+// same frame token until EndPresent. No tag points into guest-backed storage.
+bool TagGeneration(vk::CommandBuffer cmd, const Temporal::Snapshot& input, VkExtent2D color,
+                   VkFormat format, u32 buffers, u32 extra) {
+    auto& s = GetState();
+    if (!s.fg_ready || s.fg_failed || !extra || !buffers) return false;
+    const sl::ViewportHandle viewport{0u};
+    auto* frame = s.evaluation;
+    s.evaluation = nullptr;
+    if (!frame && (s.api.get_new_frame_token(frame, nullptr) != sl::Result::eOk || !frame)) {
+        return false;
+    }
+    if (!s.fg_active) {
+        sl::ReflexOptions reflex{};
+        reflex.mode = sl::ReflexMode::eLowLatency;
+        if (s.reflex(reflex) != sl::Result::eOk) return false;
+        s.fg_active = true;
+    }
+    if (s.sleep(*frame) != sl::Result::eOk) return false;
+    sl::DLSSGOptions options{};
+    options.mode = sl::DLSSGMode::eOn;
+    options.numFramesToGenerate = extra;
+    options.numBackBuffers = buffers;
+    options.mvecDepthWidth = input.size.width;
+    options.mvecDepthHeight = input.size.height;
+    options.colorWidth = color.width;
+    options.colorHeight = color.height;
+    options.colorBufferFormat = static_cast<u32>(format);
+    options.mvecBufferFormat = static_cast<u32>(input.vectors->format);
+    options.depthBufferFormat = static_cast<u32>(input.depth->format);
+    // No separate cleanup queue. The presenting queue must own the wait.
+    options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
+    if (s.set_fg(viewport, options) != sl::Result::eOk) return false;
+
+    sl::Constants c{};
+    c.cameraViewToClip = c.clipToCameraView = c.clipToLensClip = Identity();
+    c.clipToPrevClip = c.prevClipToClip = Identity();
+    c.jitterOffset = {input.jitter[0], input.jitter[1]};
+    c.mvecScale = {1.0f / input.size.width, 1.0f / input.size.height};
+    c.cameraPinholeOffset = {0.0f, 0.0f};
+    c.cameraPos = {0.0f, 0.0f, 0.0f};
+    c.cameraUp = {0.0f, 1.0f, 0.0f};
+    c.cameraRight = {1.0f, 0.0f, 0.0f};
+    c.cameraFwd = {0.0f, 0.0f, 1.0f};
+    c.cameraNear = 0.1f;
+    c.cameraFar = 1000.0f;
+    c.cameraFOV = input.vertical_fov;
+    c.cameraAspectRatio = static_cast<float>(input.size.width) / input.size.height;
+    c.depthInverted = sl::eFalse;
+    c.cameraMotionIncluded = sl::eTrue;
+    c.motionVectors3D = c.motionVectorsJittered = sl::eFalse;
+    c.reset = input.reset ? sl::eTrue : sl::eFalse;
+    if (s.api.set_constants(c, *frame, viewport) != sl::Result::eOk) return false;
+    auto depth = GenerationResource(*input.depth);
+    auto vectors = GenerationResource(*input.vectors);
+    sl::Extent extent{0, 0, input.size.width, input.size.height};
+    const sl::ResourceTag tags[]{
+        {&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &extent},
+        {&vectors, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &extent}};
+    Temporal::Barrier(cmd);
+    const auto result = s.api.tag_frame(*frame, viewport, tags, 2,
+                                        reinterpret_cast<sl::CommandBuffer*>(*cmd));
+    Temporal::Barrier(cmd);
+    if (result != sl::Result::eOk) return false;
+    s.presenting = frame;
+    s.marker(sl::PCLMarker::eRenderSubmitStart, *frame);
+    return true;
+}
+
+bool CanPresent() {
+    auto& s = GetState();
+    if (s.fg_active && !s.presenting) CancelGeneration();
+    return !s.fg_active || s.presenting;
+}
+
+void BeginPresent() {
+    auto& s = GetState();
+    if (!s.presenting) return;
+    s.marker(sl::PCLMarker::eRenderSubmitEnd, *s.presenting);
+    s.marker(sl::PCLMarker::ePresentStart, *s.presenting);
+}
+
+u32 EndPresent(bool queued) {
+    auto& s = GetState();
+    if (!s.presenting) return 0;
+    s.marker(sl::PCLMarker::ePresentEnd, *s.presenting);
+    s.presenting = nullptr;
+    sl::DLSSGState reported{};
+    if (s.query_fg(sl::ViewportHandle{0u}, reported, nullptr) != sl::Result::eOk ||
+        reported.status != sl::DLSSGStatus::eOk) {
+        LOG_WARNING(Render_Vulkan, "DLSS-G rejected frame, status {:#x}. Using optical flow",
+                    static_cast<u32>(reported.status));
+        s.fg_failed = true;
+        CancelGeneration();
+        return 0;
+    }
+    // The SDK reports the number since the previous query, including the real frame.
+    if (!queued || reported.numFramesActuallyPresented <= 1 ||
+        reported.numFramesActuallyPresented > 8) return 0;
+    return reported.numFramesActuallyPresented - 1;
+}
+
+bool HasVerifiedNeuralModel() {
+    const auto& state = GetState();
+    return state.attached && !state.model_dir.empty() &&
+           IsSignedByNvidia(std::filesystem::path{state.model_dir} / NEURAL_MODEL);
+}
+
 bool IsDlssAvailable() {
     const State& state = GetState();
-    return state.started && state.attached;
+    return state.started && state.attached && Settings::values.nvidia_dlss.GetValue();
 }
 
 void Stop() {
@@ -621,6 +885,8 @@ void Stop() {
     if (!state.started) {
         return;
     }
+    CancelGeneration();
+    state.fg_ready = false;
     const sl::Result result = state.api.shutdown();
     state.started = false;
     state.attached = false;

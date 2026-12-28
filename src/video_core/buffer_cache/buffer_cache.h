@@ -28,6 +28,7 @@
 #include "common/range_sets.inc"
 #include "shader_recompiler/frontend/ir/opcodes.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/buffer_cache/fence_download_coverage.h"
 #include "video_core/buffer_cache/mem_read_log.h"
 #include "video_core/compute_skip_hook.h"
 #include "video_core/buffer_cache/multi_range_refresh.h"
@@ -216,6 +217,20 @@ void BufferCache<P>::TickFrame() {
                 for (DAddr page = begin; page < end; page += Core::DEVICE_PAGESIZE) {
                     const auto it = preflush_read_frames.find(page >> Core::DEVICE_PAGEBITS);
                     if (it == preflush_read_frames.end() || frame_tick - it->second >= idle_frames) {
+                        if constexpr (USE_MEMORY_MAPS) {
+                            static const bool learn = [] {
+                                const char* value = std::getenv("DEKUBI_READBACK_LOOKAHEAD");
+                                return value && value[0] == '1' && value[1] == '\0';
+                            }();
+                            if (learn && it != preflush_read_frames.end() &&
+                                Tegra::g_nx2_ampere.load(std::memory_order_relaxed) &&
+                                frame_tick - it->second < ReadbackHistory::Lifetime) {
+                                if (!readback_history) {
+                                    readback_history = std::make_unique<ReadbackHistory>();
+                                }
+                                readback_history->Remember(it->first, it->second);
+                            }
+                        }
                         stale_pages.push_back(page);
                     } else {
                         preflush_kept_bytes += Core::DEVICE_PAGESIZE;
@@ -255,6 +270,10 @@ void BufferCache<P>::TickFrame() {
     }
     if (DownloadReadStats::g_enabled && frame_tick % 600 == 0) [[unlikely]] {
         DownloadReadStats::Log();
+        if (readback_history) {
+            LOG_INFO(HW_GPU, "Read-back lookahead last 600 frames: {} pages requested at fences",
+                     std::exchange(predicted_fence_pages, 0));
+        }
     }
     // FRITCHII_EXTENT_CENSUS / _CBUF / _SHARED / _GUARD: the 10 s lines (empty while all are off)
     if (!extent_census.empty()) [[unlikely]] {
@@ -695,27 +714,14 @@ std::optional<VideoCore::RasterizerDownloadArea> BufferCache<P>::GetFlushArea(DA
         area->preemtive = !IsRegionGpuModified(device_addr_start_aligned,
                                                device_addr_end_aligned - device_addr_start_aligned);
         if (!area->preemtive) {
-            // Counter only: would waiting for a fence download already on its way have done?
+            // EXP72 may replace the reactive flush only when the fences cover every dirty byte.
             const DAddr begin = device_addr_start_aligned;
             const u64 length = device_addr_end_aligned - device_addr_start_aligned;
-            bool all_in_flight = !uncommitted_gpu_modified_ranges.Intersects(begin, length);
-            size_t newest = 0;
-            if (all_in_flight) {
-                gpu_modified_ranges.ForEachInRange(begin, length, [&](DAddr lower, DAddr upper) {
-                    bool found = false;
-                    size_t index = 0;
-                    for (const auto& ranges : pending_download_ranges) {
-                        if (ranges.Intersects(lower, upper - lower)) {
-                            found = true;
-                            newest = (std::max)(newest, index);
-                        }
-                        ++index;
-                    }
-                    all_in_flight = all_in_flight && found;
-                });
-            }
             preflush_reads_flushed.fetch_add(1, std::memory_order_relaxed);
-            if (all_in_flight) {
+            if (const auto covering = CoveringFenceDownload(begin, length, gpu_modified_ranges,
+                                                           uncommitted_gpu_modified_ranges,
+                                                           pending_download_ranges)) {
+                const size_t newest = *covering;
                 if (VideoCore::Nx2Debug::Experiment(72) != 0) {
                     area->fence_download =
                         fence_downloads_landed.load(std::memory_order_acquire) + newest + 1;
@@ -3325,6 +3331,7 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
     u64 total_size_bytes = 0;
     u64 largest_copy = 0;
     for (const Common::RangeSet<DAddr>& range_set : committed_gpu_modified_ranges) {
+        FenceDownloadCursor cursor;
         range_set.ForEach([&](DAddr interval_lower, DAddr interval_upper) {
             const std::size_t size = interval_upper - interval_lower;
             const DAddr device_addr = interval_lower;
@@ -3333,6 +3340,9 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 const DAddr buffer_end = buffer_start + buffer.SizeBytes();
                 const DAddr new_start = (std::max)(buffer_start, device_addr);
                 const DAddr new_end = (std::min)(buffer_end, device_addr + size);
+                if (new_start >= new_end) {
+                    return;
+                }
                 memory_tracker.ForEachDownloadRange(
                     new_start, new_end - new_start, false,
                     [&](u64 device_addr_out, u64 range_size) {
@@ -3355,8 +3365,8 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                             largest_copy = (std::max)(largest_copy, new_size);
                         };
 
-                        gpu_modified_ranges.ForEachInRange(device_addr_out, range_size,
-                                                           add_download);
+                        cursor.Visit(device_addr_out, range_size, gpu_modified_ranges,
+                                     add_download);
                     });
             });
         });

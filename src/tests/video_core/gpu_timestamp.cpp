@@ -30,17 +30,33 @@ Timing At(u64 ns) {
     return {std::chrono::nanoseconds{ns}, ns * 384 / 625};
 }
 
+u64 Ampere(u64 now, Settings::GpuClock latched, u64 present_ns,
+           Settings::GpuClock live = Settings::GpuClock::Normal) {
+    return Tegra::ReadGpuTimestamp(At(now), true, live, Tegra::AmpereAnchor::At(present_ns, latched));
+}
+
 } // namespace
 
 TEST_CASE("Ampere report timestamps use driver and VI nanoseconds", "[video_core][gpu_timestamp]") {
     constexpr u64 HostTimeNs = 293'036'000'000'000;
     for (const auto clock : Clocks) {
         CAPTURE(clock);
-        REQUIRE(Tegra::ReadGpuTimestamp(At(HostTimeNs), true, clock, HostTimeNs) == HostTimeNs);
-        REQUIRE(Tegra::ReadGpuTimestamp(At(HostTimeNs), true, clock, HostTimeNs + 1) == HostTimeNs);
+        REQUIRE(Ampere(HostTimeNs, clock, HostTimeNs) == HostTimeNs);
+        REQUIRE(Ampere(HostTimeNs, clock, HostTimeNs + 1) == HostTimeNs);
     }
-    REQUIRE(Tegra::ReadGpuTimestamp(At(HostTimeNs), true, Settings::GpuClock::Normal, 0) ==
-            HostTimeNs);
+}
+
+TEST_CASE("Ampere timestamps are exact before the first present", "[video_core][gpu_timestamp]") {
+    constexpr u64 UptimeNs = 293'036'000'000'000;
+    constexpr u64 FirstPresentNs = UptimeNs + 8'000'000;
+    for (const auto clock : Clocks) {
+        CAPTURE(clock);
+        REQUIRE(Ampere(UptimeNs, clock, 0) == UptimeNs);
+        const u64 before = Ampere(FirstPresentNs - 1, clock, 0);
+        const u64 after = Ampere(FirstPresentNs + 4'000'000, clock, FirstPresentNs);
+        REQUIRE(before == FirstPresentNs - 1);
+        REQUIRE(after - before == 1 + 4'000'000 / Tegra::AmpereClockDivisor(clock));
+    }
 }
 
 TEST_CASE("Ampere CPU GPU calibration stays valid between samples", "[video_core][gpu_timestamp]") {
@@ -57,8 +73,8 @@ TEST_CASE("Ampere CPU GPU calibration stays valid between samples", "[video_core
             const u64 start_ns = HostStartNs + elapsed;
             const u64 end_ns = start_ns + GpuDurationNs;
             const u64 present_ns = start_ns - SincePresentNs;
-            const u64 gpu_begin = Tegra::ReadGpuTimestamp(At(start_ns), true, clock, present_ns);
-            const u64 gpu_end = Tegra::ReadGpuTimestamp(At(end_ns), true, clock, present_ns);
+            const u64 gpu_begin = Ampere(start_ns, clock, present_ns);
+            const u64 gpu_end = Ampere(end_ns, clock, present_ns);
             const u64 present = end_ns + PresentDelayNs + Offset;
             REQUIRE(gpu_begin + Offset == GuestStartNs + elapsed - SincePresentNs +
                                               SincePresentNs / divisor);
@@ -82,11 +98,34 @@ TEST_CASE("Ampere boosted timestamps stay monotonic across presents and within a
                 present_ns += FrameNs;
             }
             CAPTURE(clock, now, present_ns);
-            const u64 stamp = Tegra::ReadGpuTimestamp(At(now), true, clock, present_ns);
+            const u64 stamp = Ampere(now, clock, present_ns);
             REQUIRE(stamp >= previous);
             REQUIRE(stamp <= now);
             REQUIRE(now - stamp < FrameNs);
             previous = stamp;
+        }
+    }
+}
+
+TEST_CASE("Ampere GPU Clocks changes apply at the next present and stay monotonic",
+          "[video_core][gpu_timestamp]") {
+    constexpr u64 PresentNs = 293'036'000'000'000;
+    constexpr u64 FrameNs = 16'666'667;
+    for (const auto from : Clocks) {
+        for (const auto to : Clocks) {
+            CAPTURE(from, to);
+            REQUIRE(Ampere(PresentNs + 12'000'000, from, PresentNs, to) ==
+                    Ampere(PresentNs + 12'000'000, from, PresentNs, from));
+            u64 previous = 0;
+            for (u64 now = PresentNs; now < PresentNs + 2 * FrameNs; now += 500'001) {
+                const bool switched = now >= PresentNs + FrameNs;
+                const u64 stamp = switched ? Ampere(now, to, PresentNs + FrameNs, to)
+                                           : Ampere(now, from, PresentNs, to);
+                CAPTURE(now);
+                REQUIRE(stamp >= previous);
+                REQUIRE(stamp <= now);
+                previous = stamp;
+            }
         }
     }
 }
@@ -96,13 +135,87 @@ TEST_CASE("Maxwell retains its tick units and clock scaling", "[video_core][gpu_
                            u64{512}, u64{614'400'000}, u64{180'041'318'400'000}}) {
         CAPTURE(ticks);
         const Timing timing{std::chrono::nanoseconds{293'036'000'000'000}, ticks};
-        for (const u64 present_ns : {u64{0}, u64{293'035'990'000'000}}) {
-            REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Normal,
-                                            present_ns) == ticks);
-            REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Boost,
-                                            present_ns) == ticks / 256);
-            REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Overclock,
-                                            present_ns) == ticks / 512);
+        for (const auto latched : Clocks) {
+            for (const u64 present_ns : {u64{0}, u64{293'035'990'000'000}}) {
+                const auto anchor = Tegra::AmpereAnchor::At(present_ns, latched);
+                REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Normal,
+                                                anchor) == ticks);
+                REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Boost,
+                                                anchor) == ticks / 256);
+                REQUIRE(Tegra::ReadGpuTimestamp(timing, false, Settings::GpuClock::Overclock,
+                                                anchor) == ticks / 512);
+            }
         }
+    }
+}
+
+TEST_CASE("Mario Kart World keeps GPU tick timestamps", "[video_core][gpu_timestamp]") {
+    REQUIRE(Tegra::UsesLegacyAmpereTimestamps(0x0400C3F00006E000ULL));
+    REQUIRE_FALSE(Tegra::UsesLegacyAmpereTimestamps(0));
+    REQUIRE_FALSE(Tegra::UsesLegacyAmpereTimestamps(0x0400486024DEC000ULL)); // Ocarina of Time
+    // The legacy path is the non-ampere one: GPU ticks over the clock setting's divisor.
+    constexpr u64 Ns = 293'036'000'000'000;
+    REQUIRE(Tegra::ReadGpuTimestamp(At(Ns), false, Settings::GpuClock::Boost,
+                                    Tegra::AmpereAnchor::At(Ns, Settings::GpuClock::Boost)) ==
+            At(Ns).gpu_ticks / 256);
+}
+
+TEST_CASE("Jamboree's frame span is scaled across a present", "[video_core][gpu_timestamp]") {
+    // Medians of 9,059 plaza frames on Boost: the last of ten reports comes 11.83 ms after the
+    // first, and a present falls between them. The game was told 15.47 ms.
+    constexpr u64 Jamboree = 0x0400965017338001ULL;
+    constexpr u64 StarFox = 0x0400E88025B1A000ULL;
+    constexpr u64 LastPresentNs = 293'036'000'000'000;
+    constexpr u64 PresentNs = LastPresentNs + 16'666'667;
+    constexpr u64 FirstNs = PresentNs - 11'500'000;
+    constexpr u64 LastNs = FirstNs + 11'830'000;
+    const auto span = [](u64 program_id, Settings::GpuClock clock) {
+        const auto read = [&](u64 now, u64 present_ns) {
+            const auto kind = Tegra::AmpereTimestampsFor(program_id);
+            return kind == Tegra::AmpereTimestamps::Durations
+                       ? Tegra::ReadGpuDurationTimestamp(At(now), clock)
+                       : Tegra::ReadGpuTimestamp(At(now), kind != Tegra::AmpereTimestamps::Ticks,
+                                                 clock, Tegra::AmpereAnchor::At(present_ns, clock));
+        };
+        return read(LastNs, PresentNs) - read(FirstNs, LastPresentNs);
+    };
+    for (const auto clock : Clocks) {
+        CAPTURE(clock);
+        const u64 scaled = (LastNs - FirstNs) / Tegra::AmpereClockDivisor(clock);
+        CHECK(span(Jamboree, clock) >= scaled);
+        CHECK(span(Jamboree, clock) <= scaled + 1);
+    }
+    // Star Fox compares its timestamps with CPU time and keeps the catch-up.
+    CHECK(span(StarFox, Settings::GpuClock::Boost) > LastNs - FirstNs);
+}
+
+TEST_CASE("Jamboree's Switch 2 edition gets duration timestamps, others keep theirs",
+          "[video_core][gpu_timestamp]") {
+    using enum Tegra::AmpereTimestamps;
+    CHECK(Tegra::AmpereTimestampsFor(0x0400965017338001ULL) == Durations);
+    CHECK(Tegra::AmpereTimestampsFor(0x0400C3F00006E000ULL) == Ticks);      // Mario Kart World
+    CHECK(Tegra::AmpereTimestampsFor(0x0400E88025B1A000ULL) == Calibrated); // Star Fox
+    CHECK(Tegra::AmpereTimestampsFor(0) == Calibrated);
+}
+
+TEST_CASE("Kirby and the Forgotten Land's Switch 2 edition gets duration timestamps",
+          "[video_core][gpu_timestamp]") {
+    // Medians on Boost: the game was told 15.3 ms where 11.4 ms passed across a present.
+    constexpr u64 LastPresentNs = 293'036'000'000'000;
+    constexpr u64 PresentNs = LastPresentNs + 16'666'667;
+    constexpr u64 LastNs = PresentNs + 200'000;
+    constexpr u64 FirstNs = LastNs - 11'400'000;
+    for (const auto clock : Clocks) {
+        CAPTURE(clock);
+        const auto read = [&](u64 now, u64 present_ns) {
+            return Tegra::AmpereTimestampsFor(0x04004D300C5AE001ULL) ==
+                           Tegra::AmpereTimestamps::Durations
+                       ? Tegra::ReadGpuDurationTimestamp(At(now), clock)
+                       : Ampere(now, clock, present_ns);
+        };
+        const u64 scaled = (LastNs - FirstNs) / Tegra::AmpereClockDivisor(clock);
+        const u64 told = read(LastNs, PresentNs) - read(FirstNs, LastPresentNs);
+        CHECK(told >= scaled);
+        CHECK(told <= scaled + 1);
     }
 }

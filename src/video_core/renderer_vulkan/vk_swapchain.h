@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "video_core/frame_gen/runtime_status.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Layout {
@@ -40,9 +41,19 @@ public:
     /// `may_flush`: false on the async present thread (see Scheduler::Wait).
     bool AcquireNextImage(bool may_flush = true);
 
+    /// Begin a new host frame. Requires exclusive access to swapchain recreation.
+    void ReflexSleep();
+    void SuspendForExternalPresentation();
+
+    /// The final copy and present share the same id on the presentation thread.
+    u64 ReflexPresentId() const {
+        return reflex_active ? next_present_id + 1 : 0;
+    }
+    void ReflexMarker(VkLatencyMarkerNV marker, u64 id) const;
+
     /// Presents the rendered image to the swapchain. Returns its present id for
     /// vkWaitForPresentKHR, or 0 (no present wait support, or the present failed).
-    u64 Present(VkSemaphore render_semaphore);
+    u64 Present(VkSemaphore render_semaphore, bool generated);
 
     VkSwapchainKHR Handle() const {
         return *swapchain;
@@ -124,6 +135,8 @@ public:
     }
 
 private:
+    void PrepareReflex();
+    void ActivateReflex();
     void CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities);
     void CreateSemaphores();
     void CreateImageViews();
@@ -138,6 +151,13 @@ private:
     Scheduler& scheduler;
 
     vk::SwapchainKHR swapchain;
+    PFN_vkSetLatencySleepModeNV set_latency_mode{};
+    PFN_vkLatencySleepNV latency_sleep{};
+    PFN_vkSetLatencyMarkerNV latency_marker{};
+    vk::Semaphore latency_semaphore;
+    u64 latency_value{};
+    bool reflex_active{};
+    VideoCore::FrameGen::PresentCounter present_counter;
 
     std::size_t image_count{};
     std::vector<VkImage> images;

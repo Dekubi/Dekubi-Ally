@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <limits>
 #include <utility>
 
@@ -25,6 +26,10 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/renderer_vulkan/vk_side_queue.h"
+
+namespace Tegra {
+class GPU;
+}
 
 namespace Vulkan {
 
@@ -117,7 +122,7 @@ public:
                                 GuestDescriptorQueue& guest_descriptor_queue,
                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue,
                                 DescriptorPool& descriptor_pool, MemStage& mem_stage,
-                                SeamClock& clock);
+                                SeamClock& clock, const Tegra::GPU& gpu);
     ~BufferCacheRuntime();
 
     /// The back's way to the seam and its player (memory stage spec 5.4: never from GPUMem).
@@ -443,6 +448,8 @@ private:
     GuestDescriptorQueue& guest_descriptor_queue;
     MemStage& mem_stage;
     SeamClock& clock;
+    const Tegra::GPU& gpu;
+    std::atomic_flag shutdown_readback_logged{};
 
     /// FRITCHII_READ_SIDE_COPY >= 2: made on the first SideCopyReady.
     std::unique_ptr<SideQueue> side_queue;
