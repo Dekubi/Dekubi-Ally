@@ -473,11 +473,168 @@ std::string_view TrampolineTable::ProcName(ProcId id) noexcept {
     return "<unknown>";
 }
 
+namespace {
+
+enum class CallLock {
+    None,         // only guest memory of the caller
+    ReadTables,   // looks objects up, or records into the caller's command buffer
+    ChangeTables, // adds, removes or changes buffers and command buffers, which a replay never uses
+    Calls,        // long work that adds and removes no object
+    All,
+};
+
+/// The locks a call needs. Calls not listed take all of them.
+constexpr CallLock LockFor(ProcId id) {
+    switch (id) {
+    case ProcId::BufferBuilderSetDefaults:
+    case ProcId::BufferBuilderSetDevice:
+    case ProcId::BufferBuilderSetStorage:
+    case ProcId::BufferSetDebugLabel:
+    case ProcId::BlendStateSetDefaults:
+    case ProcId::BlendStateSetBlendTarget:
+    case ProcId::BlendStateSetBlendFunc:
+    case ProcId::BlendStateSetBlendEquation:
+    case ProcId::ColorStateSetDefaults:
+    case ProcId::ColorStateSetBlendEnable:
+    case ProcId::ColorStateSetLogicOp:
+    case ProcId::ChannelMaskStateSetDefaults:
+    case ProcId::ChannelMaskStateSetChannelMask:
+    case ProcId::MultisampleStateSetDefaults:
+    case ProcId::MultisampleStateSetMultisampleEnable:
+    case ProcId::MultisampleStateSetSamples:
+    case ProcId::MultisampleStateSetAlphaToCoverageEnable:
+    case ProcId::DepthStencilStateSetDefaults:
+    case ProcId::DepthStencilStateSetDepthTestEnable:
+    case ProcId::DepthStencilStateSetDepthWriteEnable:
+    case ProcId::DepthStencilStateSetDepthFunc:
+    case ProcId::DepthStencilStateSetStencilTestEnable:
+    case ProcId::DepthStencilStateSetStencilFunc:
+    case ProcId::DepthStencilStateSetStencilOp:
+    case ProcId::PolygonStateSetDefaults:
+    case ProcId::PolygonStateSetCullFace:
+    case ProcId::PolygonStateSetFrontFace:
+    case ProcId::PolygonStateSetPolygonMode:
+    case ProcId::PolygonStateSetPolygonOffsetEnables:
+    case ProcId::VertexAttribStateSetDefaults:
+    case ProcId::VertexAttribStateSetFormat:
+    case ProcId::VertexAttribStateSetStreamIndex:
+    case ProcId::VertexStreamStateSetDefaults:
+    case ProcId::VertexStreamStateSetStride:
+    case ProcId::VertexStreamStateSetDivisor:
+    case ProcId::TextureViewSetDefaults:
+    case ProcId::TextureViewSetFormat:
+    case ProcId::TextureViewSetLevels:
+    case ProcId::TextureViewSetLayers:
+    case ProcId::TextureViewSetTarget:
+    case ProcId::CommandBufferResetCounter:
+    case ProcId::CommandBufferSetRecordingMode:
+    case ProcId::CommandBufferSetMemoryCallback:
+    case ProcId::CommandBufferSetMemoryCallbackData:
+    case ProcId::CommandBufferSetStencilRef:
+    case ProcId::CommandBufferSetStencilMask:
+    case ProcId::CommandBufferSetStencilValueMask:
+    case ProcId::CommandBufferSetPolygonOffsetClamp:
+    case ProcId::CommandBufferSetDepthClamp:
+    case ProcId::CommandBufferSetDepthBounds:
+    case ProcId::CommandBufferSetLineWidth:
+        return CallLock::None;
+    case ProcId::DeviceGetTextureHandle:
+    case ProcId::MemoryPoolMap:
+    case ProcId::MemoryPoolGetBufferAddress:
+    case ProcId::MemoryPoolGetSize:
+    case ProcId::MemoryPoolGetFlags:
+    case ProcId::BufferGetAddress:
+    case ProcId::BufferGetSize:
+    case ProcId::BufferMap:
+    case ProcId::CommandBufferBeginRecording:
+    case ProcId::CommandBufferCallCommands:
+    case ProcId::CommandBufferBindImage:
+    case ProcId::CommandBufferBindImages:
+    case ProcId::CommandBufferSetRasterizerDiscard:
+    case ProcId::CommandBufferClearBuffer:
+    case ProcId::CommandBufferClearTexture:
+    case ProcId::CommandBufferClearColor:
+    case ProcId::CommandBufferClearDepthStencil:
+    case ProcId::CommandBufferCopyTextureToBuffer:
+    case ProcId::CommandBufferCopyBufferToTexture:
+    case ProcId::CommandBufferCopyTextureToTexture:
+    case ProcId::CommandBufferCopyBufferToBuffer:
+    case ProcId::CommandBufferDispatchCompute:
+    case ProcId::CommandBufferDispatchComputeIndirect:
+    case ProcId::CommandBufferDrawMeshTasks:
+    case ProcId::CommandBufferDrawMeshTasksIndirect:
+    case ProcId::CommandBufferDrawArrays:
+    case ProcId::CommandBufferDrawArraysInstanced:
+    case ProcId::CommandBufferDrawElements:
+    case ProcId::CommandBufferDrawElementsBaseVertex:
+    case ProcId::CommandBufferDrawElementsInstanced:
+    case ProcId::CommandBufferDrawElementsIndirect:
+    case ProcId::CommandBufferReportCounter:
+    case ProcId::CommandBufferReportValue:
+    case ProcId::CommandBufferSetBlendColor:
+    case ProcId::CommandBufferSetDepthRange:
+    case ProcId::CommandBufferSetPrimitiveRestart:
+    case ProcId::CommandBufferSetRenderEnable:
+    case ProcId::CommandBufferSetRenderEnableConditional:
+    case ProcId::CommandBufferSetRenderTargets:
+    case ProcId::CommandBufferSetViewport:
+    case ProcId::CommandBufferSetViewports:
+    case ProcId::CommandBufferSetScissor:
+    case ProcId::CommandBufferSetScissors:
+    case ProcId::CommandBufferSetTexturePool:
+    case ProcId::CommandBufferSetSamplerPool:
+    case ProcId::CommandBufferBindProgram:
+    case ProcId::CommandBufferBindVertexAttribState:
+    case ProcId::CommandBufferBindVertexStreamState:
+    case ProcId::CommandBufferBindVertexBuffer:
+    case ProcId::CommandBufferBindVertexBuffers:
+    case ProcId::CommandBufferBindUniformBuffer:
+    case ProcId::CommandBufferBindUniformBuffers:
+    case ProcId::CommandBufferBindStorageBuffer:
+    case ProcId::CommandBufferBindStorageBuffers:
+    case ProcId::CommandBufferBindTexture:
+    case ProcId::CommandBufferBindTextures:
+    case ProcId::CommandBufferBindTexturesDeferred:
+    case ProcId::CommandBufferBindSeparateTexture:
+    case ProcId::CommandBufferBindSeparateSampler:
+    case ProcId::CommandBufferBindBlendState:
+    case ProcId::CommandBufferBindColorState:
+    case ProcId::CommandBufferBindChannelMaskState:
+    case ProcId::CommandBufferBindMultisampleState:
+    case ProcId::CommandBufferBindDepthStencilState:
+    case ProcId::CommandBufferBindPolygonState:
+    case ProcId::CommandBufferPushComputeConstants:
+    case ProcId::CommandBufferUpdateUniformBuffer:
+    case ProcId::CommandBufferBarrier:
+        return CallLock::ReadTables;
+    case ProcId::BufferInitialize:
+    case ProcId::BufferFinalize:
+    case ProcId::CommandBufferInitialize:
+    case ProcId::CommandBufferAddCommandMemory:
+    case ProcId::CommandBufferAddControlMemory:
+        return CallLock::ChangeTables;
+    case ProcId::QueueSubmitCommands:
+    case ProcId::QueueFlush:
+    case ProcId::QueueFinish:
+    case ProcId::SyncWait:
+    case ProcId::EventSignal:
+    case ProcId::EventGetValue:
+    case ProcId::MemoryPoolFlushMappedRange:
+    case ProcId::MemoryPoolInvalidateMappedRange:
+        return CallLock::Calls;
+    default:
+        return CallLock::All;
+    }
+}
+
+} // namespace
+
 GuestAbiDispatcher::GuestAbiDispatcher(TrampolineTable& table) : m_table{table} {}
 
 bool GuestAbiDispatcher::DispatchAtPC(u64 pc, GuestRegisters& regs, GuestMemoryView& memory,
                                       DirectNvnRuntime& runtime) {
     if (m_table.ContainsDiagTrap(pc)) {
+        std::scoped_lock lock{m_calls};
         const std::string_view name = m_table.DiagTrapName(pc);
         const u64 lr = regs.GetX(30);
         runtime.RecordUnsupportedCall(name.empty() ? "<unknown>" : name);
@@ -499,6 +656,31 @@ bool GuestAbiDispatcher::DispatchAtPC(u64 pc, GuestRegisters& regs, GuestMemoryV
 
 bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemoryView& memory,
                                       DirectNvnRuntime& runtime) {
+    std::unique_lock calls{m_calls, std::defer_lock};
+    std::unique_lock change{m_tables, std::defer_lock};
+    std::shared_lock read{m_tables, std::defer_lock};
+    switch (LockFor(id)) {
+    case CallLock::None:
+        break;
+    case CallLock::ReadTables:
+        read.lock();
+        break;
+    case CallLock::ChangeTables:
+        change.lock();
+        break;
+    case CallLock::Calls:
+        calls.lock();
+        break;
+    case CallLock::All:
+        calls.lock();
+        change.lock();
+        break;
+    }
+    return Handle(id, regs, memory, runtime);
+}
+
+bool GuestAbiDispatcher::Handle(ProcId id, GuestRegisters& regs, GuestMemoryView& memory,
+                                DirectNvnRuntime& runtime) {
     const u64 x0 = regs.GetX(0);
     const u64 x1 = regs.GetX(1);
     const u64 x2 = regs.GetX(2);

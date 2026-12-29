@@ -49,5 +49,8 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
   up to 48 ms when they do not. The "10 ms between passes" reported before was mostly waiting that landed on a different
   step in each run, not a cost of the barriers.
 - CPU samples on `568caa2e1`: the six game cores wait 33 to 39% of their time for the one lock around Direct NVN.
+- One lock split into locks per kind of call (`68bf77a60`): old and new alternated every 30 frames within one run, standing in Kakariko,
+  11 pairs. Median frame 52.5 ms before, 45.8 ms after, 6.6 (+-0.4) ms less; every pair was faster. GPU time is the same (21.8 ms).
+  That is about 22 FPS, still about 3 times slower than the default renderer (70 FPS).
 - Tried and dropped: hardware float atomics on NVIDIA. The shader went from 0.15 to 0.02 ms, about 0.14 ms per frame.
 - Castle Town, inside a shop, on `2444d49de`: about 16 FPS while walking (one run, no default renderer run to compare).

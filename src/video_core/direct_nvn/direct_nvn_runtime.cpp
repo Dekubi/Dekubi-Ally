@@ -846,7 +846,6 @@ void DirectNvnRuntime::DeviceSetDepthMode(u64 device_vaddr, u32 mode, const Gues
 NvnTextureHandle DirectNvnRuntime::DeviceGetTextureHandle(u64 device_vaddr, s32 texture_id,
                                                           s32 sampler_id,
                                                           const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(device_vaddr, Magic::Device, mem);
     if (!hdr || hdr->id > m_devices.size() || !m_devices[hdr->id - 1].alive ||
         m_devices[hdr->id - 1].generation != hdr->generation) {
@@ -2820,8 +2819,9 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
         if (win.present_interval > 0) {
             constexpr std::chrono::nanoseconds kVsync{16'666'667};
             const auto now = std::chrono::steady_clock::now();
-            m_present_time = std::max(m_next_vsync, now);
-            m_next_vsync = m_present_time + kVsync * win.present_interval;
+            const auto present_time = std::max(m_next_vsync, now);
+            m_present_time = present_time;
+            m_next_vsync = present_time + kVsync * win.present_interval;
         }
         if (m_stats.direct_presents == 1 || m_stats.direct_presents == 10 ||
             (m_stats.direct_presents % 60) == 0) {
@@ -3681,6 +3681,7 @@ void DirectNvnRuntime::CommandBufferBeginRecording(u64 cmd_vaddr, const GuestMem
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (!cb.alive || cb.generation != hdr->generation) {
         return;
     }
@@ -3740,6 +3741,7 @@ void DirectNvnRuntime::CommandBufferPushToken(u64 cmd_vaddr, CommandToken token,
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (!cb.alive || cb.generation != hdr->generation || !cb.recording) {
         return;
     }
@@ -3769,7 +3771,6 @@ std::optional<u32> DirectNvnRuntime::ResolveTextureId(u64 texture_vaddr,
 
 std::optional<u32> DirectNvnRuntime::ResolveSamplerId(u64 sampler_vaddr,
                                                       const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(sampler_vaddr, Magic::Sampler, mem);
     if (!hdr || hdr->id > m_samplers.size() || !m_samplers[hdr->id - 1].alive ||
         m_samplers[hdr->id - 1].generation != hdr->generation) {
@@ -3780,7 +3781,6 @@ std::optional<u32> DirectNvnRuntime::ResolveSamplerId(u64 sampler_vaddr,
 
 std::optional<u32> DirectNvnRuntime::ResolveTexturePoolId(u64 pool_vaddr,
                                                           const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(pool_vaddr, Magic::TexturePool, mem);
     if (!hdr || hdr->id > m_texture_pools.size() || !m_texture_pools[hdr->id - 1].alive ||
         m_texture_pools[hdr->id - 1].generation != hdr->generation) {
@@ -3791,7 +3791,6 @@ std::optional<u32> DirectNvnRuntime::ResolveTexturePoolId(u64 pool_vaddr,
 
 std::optional<u32> DirectNvnRuntime::ResolveSamplerPoolId(u64 pool_vaddr,
                                                           const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(pool_vaddr, Magic::SamplerPool, mem);
     if (!hdr || hdr->id > m_sampler_pools.size() || !m_sampler_pools[hdr->id - 1].alive ||
         m_sampler_pools[hdr->id - 1].generation != hdr->generation) {
@@ -3816,10 +3815,10 @@ void DirectNvnRuntime::RecordUnsupportedProc(std::string_view name) {
 }
 
 void DirectNvnRuntime::RecordUnsupportedCall(std::string_view name) {
-    m_stats.unsupported_calls++;
     static std::mutex seen_mutex;
     static std::unordered_map<std::string, u64> seen;
     std::scoped_lock lock{seen_mutex};
+    m_stats.unsupported_calls++;
     if (const u64 count = ++seen[std::string{name}]; std::has_single_bit(count)) {
         LOG_WARNING(Render_Vulkan, "DirectNVN: unsupported call '{}' (x{})", name, count);
     }

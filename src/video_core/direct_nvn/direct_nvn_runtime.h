@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -185,6 +186,7 @@ public:
     void CommandBufferPushToken(u64 cmd_vaddr, CommandToken token, const GuestMemoryView& mem);
 
     // --- Handle Resolution Helpers (for GuestAbiDispatcher) ---
+    // The caller's table lock is enough for these: they must not wait for a replay (m_mutex).
     std::optional<u32> ResolveTextureId(u64 texture_vaddr, const GuestMemoryView& mem) const;
     std::optional<u32> ResolveSamplerId(u64 sampler_vaddr, const GuestMemoryView& mem) const;
     std::optional<u32> ResolveTexturePoolId(u64 pool_vaddr, const GuestMemoryView& mem) const;
@@ -215,7 +217,7 @@ public:
 
     /// When the present just recorded may return, for its present interval; zero without one.
     std::chrono::steady_clock::time_point TakePresentTime() noexcept {
-        return std::exchange(m_present_time, {});
+        return m_present_time.exchange({});
     }
 
     const DirectNvnStats& Stats() const noexcept { return m_stats; }
@@ -599,7 +601,7 @@ private:
     /// Games initialize thousands of samplers from a few settings, and devices limit how many exist.
     std::vector<std::pair<SamplerBuilderPod, vk::Sampler>> m_sampler_cache;
     std::unordered_map<u64, std::weak_ptr<const std::vector<u32>>> m_spirv;
-    std::chrono::steady_clock::time_point m_present_time{};
+    std::atomic<std::chrono::steady_clock::time_point> m_present_time{};
     std::chrono::steady_clock::time_point m_next_vsync{};
     vk::Buffer m_dummy_ubo;
     vk::Image m_dummy_image;
@@ -623,6 +625,8 @@ private:
     std::vector<SamplerPoolEntry> m_sampler_pools;
     std::vector<ProgramEntry> m_programs;
     std::vector<CommandBufferEntry> m_cmd_buffers;
+    /// One for several command buffers: a game that records one on two threads must not break us.
+    std::array<std::mutex, 64> m_recording;
     std::unordered_map<NvnCommandHandle, RecordedCommandList> m_recorded_lists;
     std::multimap<std::pair<u32, u64>, ListMemory> m_list_memory; // (pool id, start) -> list
     u64 m_next_chunk_serial = 1;

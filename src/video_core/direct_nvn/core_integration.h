@@ -48,7 +48,7 @@ private:
 ///
 /// Lifetime & synchronization contract when co-hosted with RendererVulkan:
 /// 1. DirectNvnSession must be destroyed strictly BEFORE gpu_core / RendererVulkan shutdown.
-/// 2. Multi-core guest traps are serialized via m_trap_mutex; when Direct NVN owns presentation,
+/// 2. GuestAbiDispatcher locks what guest calls from several cores share; when Direct NVN owns presentation,
 ///    RendererVulkan::Composite/scheduler must not concurrently submit to Device::GetGraphicsQueue.
 class DirectNvnSession {
 public:
@@ -77,10 +77,6 @@ public:
     DirectNvnRuntime& Runtime() noexcept { return m_runtime; }
 
 private:
-    bool DispatchTrapLocked(u64 pc, bool is_bootstrap, GuestRegisters& regs,
-                            CoreMemoryGuestView& view);
-
-    std::mutex m_trap_mutex;
     u64 m_bootstrap_vaddr = 0;
     u64 m_bootstrap_internal_vaddr = 0;
     DirectNvnRuntime m_runtime;

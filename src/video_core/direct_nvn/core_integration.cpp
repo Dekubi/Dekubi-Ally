@@ -177,16 +177,18 @@ bool DirectNvnSession::DispatchTrap(u64 pc, GuestRegisters& regs, Core::Memory::
     CoreMemoryGuestView view{memory};
     // An exception here would unwind through the JIT and abort the emulator.
     try {
-        std::chrono::steady_clock::time_point present_time{};
-        bool handled = false;
-        {
-            std::scoped_lock lock{m_trap_mutex};
-            handled = DispatchTrapLocked(pc, is_bootstrap, regs, view);
-            present_time = m_runtime.TakePresentTime();
+        if (is_bootstrap) {
+            if (pc == m_bootstrap_internal_vaddr) {
+                LOG_INFO(Render_Vulkan,
+                         "DirectNVN: trapped nvnBootstrapLoaderInternal at {:#x} (x0={:#x})", pc,
+                         regs.GetX(0));
+            }
+            return m_dispatcher.DispatchProc(ProcId::BootstrapLoader, regs, view, m_runtime);
         }
+        const bool handled = m_dispatcher.DispatchAtPC(pc, regs, view, m_runtime);
         // Other guest threads keep calling NVN while the presenting one waits for its interval.
-        if (present_time > std::chrono::steady_clock::now()) {
-            std::this_thread::sleep_until(present_time);
+        if (m_table.ProcIdFromPC(pc) == ProcId::QueuePresentTexture) {
+            std::this_thread::sleep_until(m_runtime.TakePresentTime());
         }
         return handled;
     } catch (const std::exception& ex) {
@@ -196,19 +198,6 @@ bool DirectNvnSession::DispatchTrap(u64 pc, GuestRegisters& regs, Core::Memory::
         regs.SetPC(regs.GetX(30));
         return true;
     }
-}
-
-bool DirectNvnSession::DispatchTrapLocked(u64 pc, bool is_bootstrap, GuestRegisters& regs,
-                                          CoreMemoryGuestView& view) {
-    if (is_bootstrap) {
-        if (pc == m_bootstrap_internal_vaddr) {
-            LOG_INFO(Render_Vulkan,
-                     "DirectNVN: trapped nvnBootstrapLoaderInternal at {:#x} (x0={:#x})", pc,
-                     regs.GetX(0));
-        }
-        return m_dispatcher.DispatchProc(ProcId::BootstrapLoader, regs, view, m_runtime);
-    }
-    return m_dispatcher.DispatchAtPC(pc, regs, view, m_runtime);
 }
 
 } // namespace VideoCore::DirectNvn

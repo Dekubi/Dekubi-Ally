@@ -83,6 +83,9 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `68bf77a60`: 21 cases, 6724 assertions pass, normally and once under the validation layer (same two messages). New test: four threads
+  record while a fifth submits. With one of the new locks taken out it crashed in 3 of 3 runs. It runs without a race detector.
+  Walks: Kakariko 6,300 frames, a Castle Town shop 5,280 twice, no crash, same three known log errors.
 - `568caa2e1`: 20 cases, 5403 assertions pass, normally and once under the validation layer (same two messages). Walks: Kakariko
   6,800 frames, a Castle Town shop 6,900, no crash, same three known log errors.
 - `d708bf3fa`: 20 cases, 5403 assertions pass, normally and once under the validation layer (same two messages). Walks with camera and

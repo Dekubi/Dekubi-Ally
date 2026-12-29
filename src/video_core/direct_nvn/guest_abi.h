@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cstddef>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -134,11 +136,18 @@ public:
     bool DispatchAtPC(u64 pc, GuestRegisters& regs, GuestMemoryView& memory,
                       DirectNvnRuntime& runtime);
 
-    /// Directly dispatches a known ProcId (useful for unit tests and SVC paths).
+    /// Directly dispatches a known ProcId (useful for unit tests and SVC paths). Takes the locks
+    /// the call needs, so guest threads may call this at the same time.
     bool DispatchProc(ProcId id, GuestRegisters& regs, GuestMemoryView& memory,
                       DirectNvnRuntime& runtime);
 
 private:
+    bool Handle(ProcId id, GuestRegisters& regs, GuestMemoryView& memory, DirectNvnRuntime& runtime);
+
+    // Always in this order. A thread with only m_tables must not take m_calls or the runtime's own
+    // mutex, as a replay holds both for many milliseconds.
+    std::mutex m_calls;         // everything the runtime does not do in parallel, such as replay
+    std::shared_mutex m_tables; // which objects exist: to add or remove one, hold it alone
     TrampolineTable& m_table;
     bool m_call_trace = false;
     u64 m_trace_after_presents = 0;

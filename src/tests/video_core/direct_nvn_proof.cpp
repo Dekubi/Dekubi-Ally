@@ -4,7 +4,9 @@
 #define VMA_IMPLEMENTATION
 #include "video_core/vulkan_common/vma.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -2402,4 +2405,133 @@ TEST_CASE("Direct NVN Phase 6a/6b: TextureWriteTexels, packed PODs, separate han
     std::array<u32, 4> ubo_readback{};
     REQUIRE(mem.ReadBytes(0x4000'0000ULL + 256, ubo_readback.data(), sizeof(ubo_readback)));
     REQUIRE(ubo_readback == ubo_data);
+}
+
+TEST_CASE("Direct NVN records on several threads while another submits", "[direct_nvn][threads]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN threads test: no headless Vulkan device available");
+        return;
+    }
+    constexpr u32 kThreads = 4;
+    constexpr u32 kRounds = 300;
+    constexpr u64 kPoolSize = 0x4000;
+    constexpr u64 kArea = 0x5000'0000ULL; // one page per thread
+    constexpr u64 kPageSize = SyntheticGuestMemory::kPageSize;
+
+    /// Registers without a JIT, so each thread calls the dispatcher as a guest core does.
+    struct Registers final : GuestRegisters {
+        std::array<u64, 32> x{};
+        u64 GetX(int index) const override { return x[static_cast<std::size_t>(index)]; }
+        void SetX(int index, u64 value) override { x[static_cast<std::size_t>(index)] = value; }
+        u64 GetSP() const override { return 0; }
+        u64 GetPC() const override { return 0; }
+        void SetPC(u64) override {}
+        f32 GetF32(int) const override { return 0; }
+        void SetF32(int, f32) override {}
+        f64 GetF64(int) const override { return 0; }
+        void SetF64(int, f64) override {}
+    };
+
+    GuestSession s{vk};
+    const u64 gpu = s.InitPool(kPoolSize);
+    REQUIRE(gpu != 0);
+    // The memory adds pages on the first write, which is not safe on several threads.
+    const std::vector<u8> zero(kPageSize * (kThreads + 1));
+    s.mem.WriteBytes(kArea, zero.data(), zero.size());
+    s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), kPoolSize);
+
+    TrampolineTable table{0x1300'0000ULL};
+    GuestAbiDispatcher dispatcher{table};
+    const auto call = [&](ProcId id, u64 x0, u64 x1 = 0, u64 x2 = 0, u64 x3 = 0) {
+        Registers regs;
+        regs.x[0] = x0;
+        regs.x[1] = x1;
+        regs.x[2] = x2;
+        regs.x[3] = x3;
+        dispatcher.DispatchProc(id, regs, s.mem, s.runtime);
+        return regs.x[0];
+    };
+
+    const u64 own = kArea + kThreads * kPageSize;
+    const u64 shared = own + 0xC00; // a command buffer all threads record into
+    call(ProcId::CommandBufferInitialize, shared, GuestSession::kDevice);
+    call(ProcId::CommandBufferBeginRecording, shared);
+    std::array<std::array<std::atomic<u64>, kRounds>, kThreads> handles{};
+    std::atomic<u32> wrong = 0; // Catch2 checks are not safe on several threads
+    std::atomic<u32> running = kThreads;
+    std::vector<std::thread> threads;
+    for (u32 t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            const u64 page = kArea + t * kPageSize;
+            const u64 cmd = page;
+            const u64 builder = page + 0x400;
+            const u64 buffer = page + 0x800;
+            const u64 offset = t * 0x1000ULL;
+            wrong += call(ProcId::CommandBufferInitialize, cmd, GuestSession::kDevice) != NVN_TRUE;
+            for (u32 round = 0; round < kRounds; ++round) {
+                call(ProcId::BufferBuilderSetDefaults, builder);
+                call(ProcId::BufferBuilderSetDevice, builder, GuestSession::kDevice);
+                call(ProcId::BufferBuilderSetStorage, builder, GuestSession::kPool, offset, 0x1000);
+                wrong += call(ProcId::BufferInitialize, buffer, builder) != NVN_TRUE;
+                const u64 address = call(ProcId::BufferGetAddress, buffer);
+                wrong += address != gpu + offset;
+                wrong += call(ProcId::BufferMap, buffer) != GuestSession::kPoolStorage + offset;
+                call(ProcId::CommandBufferBeginRecording, cmd);
+                for (u32 i = 0; i < 8; ++i) {
+                    call(ProcId::CommandBufferClearBuffer, cmd, address + i * 4, 4,
+                         (t << 24) | (round << 8) | i);
+                }
+                call(ProcId::CommandBufferClearBuffer, shared, address + 0x100 + round * 4, 4, round + 1);
+                const u64 handle = call(ProcId::CommandBufferEndRecording, cmd);
+                wrong += handle == 0;
+                handles[t][round] = handle;
+                call(ProcId::BufferFinalize, buffer);
+            }
+            --running;
+        });
+    }
+    // Submits what is ready, and makes every table grow while the others use them.
+    std::array<u32, kThreads> next{};
+    const auto submit_ready = [&] {
+        for (u32 t = 0; t < kThreads; ++t) {
+            if (next[t] < kRounds) {
+                if (const u64 handle = handles[t][next[t]]) {
+                    s.mem.Write(own + 0x800, handle);
+                    call(ProcId::QueueSubmitCommands, GuestSession::kQueue, 1, own + 0x800);
+                    ++next[t];
+                }
+            }
+        }
+    };
+    while (running != 0) {
+        call(ProcId::MemoryPoolFlushMappedRange, GuestSession::kPool, 0x800, 4);
+        call(ProcId::CommandBufferInitialize, own, GuestSession::kDevice);
+        call(ProcId::SyncInitialize, own + 0x400, GuestSession::kDevice);
+        submit_ready();
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    while (std::ranges::any_of(next, [](u32 n) { return n < kRounds; })) {
+        submit_ready();
+    }
+    s.mem.Write(own + 0x800, call(ProcId::CommandBufferEndRecording, shared));
+    call(ProcId::QueueSubmitCommands, GuestSession::kQueue, 1, own + 0x800);
+    call(ProcId::QueueFinish, GuestSession::kQueue);
+    call(ProcId::MemoryPoolInvalidateMappedRange, GuestSession::kPool, 0, kPoolSize);
+    REQUIRE(wrong == 0);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 0);
+    for (u32 t = 0; t < kThreads; ++t) {
+        for (u32 i = 0; i < 8; ++i) {
+            u32 value = 0;
+            s.mem.Read(GuestSession::kPoolStorage + t * 0x1000ULL + i * 4, value);
+            REQUIRE(value == ((t << 24) | ((kRounds - 1) << 8) | i));
+        }
+        std::array<u32, kRounds> values{};
+        s.mem.Read(GuestSession::kPoolStorage + t * 0x1000ULL + 0x100, values);
+        for (u32 round = 0; round < kRounds; ++round) {
+            REQUIRE(values[round] == round + 1);
+        }
+    }
 }
