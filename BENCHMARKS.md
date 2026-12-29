@@ -52,5 +52,8 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
 - One lock split into locks per kind of call (`68bf77a60`): old and new alternated every 30 frames within one run, standing in Kakariko,
   11 pairs. Median frame 52.5 ms before, 45.8 ms after, 6.6 (+-0.4) ms less; every pair was faster. GPU time is the same (21.8 ms).
   That is about 22 FPS, still about 3 times slower than the default renderer (70 FPS).
+- CPU samples after the split: the six game cores wait 11 to 17% of their time for a lock, 33 to 39% before.
+- Recordings that can end during a replay (`faab0e954`): 0.8 (+-0.8) ms, not measurable. Kept as a step towards a replay thread.
+- Tried and dropped: remembering recent lookups in replay, 0.5 (+-0.8) ms.
 - Tried and dropped: hardware float atomics on NVIDIA. The shader went from 0.15 to 0.02 ms, about 0.14 ms per frame.
 - Castle Town, inside a shop, on `2444d49de`: about 16 FPS while walking (one run, no default renderer run to compare).

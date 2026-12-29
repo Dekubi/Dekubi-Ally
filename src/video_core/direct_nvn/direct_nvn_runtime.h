@@ -626,8 +626,11 @@ private:
     std::vector<ProgramEntry> m_programs;
     std::vector<CommandBufferEntry> m_cmd_buffers;
     /// One for several command buffers: a game that records one on two threads must not break us.
-    std::array<std::mutex, 64> m_recording;
-    std::unordered_map<NvnCommandHandle, RecordedCommandList> m_recorded_lists;
+    mutable std::array<std::mutex, 64> m_recording;
+    /// The game may end a recording while a replay runs, so a replay keeps the lists it is in.
+    std::shared_ptr<const RecordedCommandList> FindList(NvnCommandHandle handle) const;
+    mutable std::mutex m_lists_mutex; // for m_recorded_lists, taken last
+    std::unordered_map<NvnCommandHandle, std::shared_ptr<const RecordedCommandList>> m_recorded_lists;
     std::multimap<std::pair<u32, u64>, ListMemory> m_list_memory; // (pool id, start) -> list
     u64 m_next_chunk_serial = 1;
     std::vector<SyncEntry> m_syncs;

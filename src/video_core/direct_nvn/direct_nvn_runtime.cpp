@@ -1261,6 +1261,7 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
     if (pool.gpu_base != 0) {
         m_pool_intervals.erase(pool.gpu_base);
     }
+    std::scoped_lock lists_lock{m_lists_mutex};
     const auto lists_begin = m_list_memory.lower_bound({hdr->id, 0});
     const auto lists_end = m_list_memory.lower_bound({hdr->id + 1, 0});
     for (auto it = lists_begin; it != lists_end; ++it) {
@@ -2352,8 +2353,15 @@ bool DirectNvnRuntime::EventInitialize(u64 event_vaddr, const EventBuilderPod& b
     return WriteHeader(event_vaddr, Magic::Event, id, ev.generation, mem);
 }
 
+std::shared_ptr<const RecordedCommandList> DirectNvnRuntime::FindList(
+    NvnCommandHandle handle) const {
+    std::scoped_lock lock{m_lists_mutex};
+    const auto it = m_recorded_lists.find(handle);
+    return it != m_recorded_lists.end() ? it->second : nullptr;
+}
+
 void DirectNvnRuntime::FinalizeCommandHandle(NvnCommandHandle handle) {
-    std::scoped_lock lock{m_mutex};
+    std::scoped_lock lock{m_lists_mutex};
     m_recorded_lists.erase(handle);
 }
 
@@ -2407,11 +2415,11 @@ bool DirectNvnRuntime::WaitsForCpu(std::span<const NvnCommandHandle> handles,
     }
     std::unordered_map<u64, u32> values; // written by earlier commands of this submission
     const auto scan = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> bool {
-        const auto it = m_recorded_lists.find(handle);
-        if (it == m_recorded_lists.end() || depth > 8) {
+        const auto list = FindList(handle);
+        if (!list || depth > 8) {
             return false;
         }
-        for (const auto& token : it->second.tokens) {
+        for (const auto& token : list->tokens) {
             if (const auto* call = std::get_if<CmdCallCommands>(&token)) {
                 for (const NvnCommandHandle called : call->handles) {
                     if (self(self, called, depth + 1)) {
@@ -2477,12 +2485,12 @@ bool DirectNvnRuntime::ProgramInitializeFromBuilder(u64 program_vaddr,
 
 u64 DirectNvnRuntime::CommandBufferGetCommandMemoryUsed(u64 cmd_vaddr,
                                                         const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(cmd_vaddr, Magic::CommandBuffer, mem);
     if (!hdr || hdr->id > m_cmd_buffers.size()) {
         return 0;
     }
     const auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (!cb.alive || cb.generation != hdr->generation) {
         return 0;
     }
@@ -2491,12 +2499,12 @@ u64 DirectNvnRuntime::CommandBufferGetCommandMemoryUsed(u64 cmd_vaddr,
 
 u64 DirectNvnRuntime::CommandBufferGetControlMemoryUsed(u64 cmd_vaddr,
                                                         const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(cmd_vaddr, Magic::CommandBuffer, mem);
     if (!hdr || hdr->id > m_cmd_buffers.size()) {
         return 0;
     }
     const auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (!cb.alive || cb.generation != hdr->generation) {
         return 0;
     }
@@ -3616,13 +3624,13 @@ bool DirectNvnRuntime::CommandBufferInitialize(u64 cmd_vaddr, u64 device_vaddr,
 }
 
 void DirectNvnRuntime::CommandBufferFinalize(u64 cmd_vaddr, GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(cmd_vaddr, Magic::CommandBuffer, mem);
     if (!hdr || hdr->id > m_cmd_buffers.size()) {
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
     if (cb.alive && cb.generation == hdr->generation) {
+        std::scoped_lock lock{m_lists_mutex};
         for (const NvnCommandHandle h : cb.owned_handles) {
             m_recorded_lists.erase(h);
         }
@@ -3702,7 +3710,9 @@ NvnCommandHandle DirectNvnRuntime::CommandBufferEndRecording(u64 cmd_vaddr,
     }
     cb.recording = false;
     const NvnCommandHandle handle = m_next_command_handle++;
-    m_recorded_lists.emplace(handle, RecordedCommandList{std::move(cb.current_tokens)});
+    auto list = std::make_shared<const RecordedCommandList>(std::move(cb.current_tokens));
+    std::scoped_lock lock{m_lists_mutex};
+    m_recorded_lists.emplace(handle, std::move(list));
     cb.current_tokens.clear();
     if (cb.command_pool_id == 0 || cb.command_mem_size == 0) {
         cb.owned_handles.push_back(handle);
@@ -5148,12 +5158,12 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     const std::size_t count = handles.size();
     const auto execute = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> void {
         constexpr u32 kMaxCallDepth = 8;
-        const auto it = m_recorded_lists.find(handle);
-        if (it == m_recorded_lists.end() || depth > kMaxCallDepth) {
+        const auto list = FindList(handle);
+        if (!list || depth > kMaxCallDepth) {
             RecordUnsupportedCall("submit of an unknown command list");
             return;
         }
-        for (const auto& token : it->second.tokens) {
+        for (const auto& token : list->tokens) {
             std::visit(
                 [&](const auto& t) {
                     using T = std::decay_t<decltype(t)>;

@@ -478,7 +478,8 @@ namespace {
 enum class CallLock {
     None,         // only guest memory of the caller
     ReadTables,   // looks objects up, or records into the caller's command buffer
-    ChangeTables, // adds, removes or changes buffers and command buffers, which a replay never uses
+    ChangeTables, // adds, removes or changes buffers and command buffers, which a replay never uses,
+                  // or command lists, which a replay holds on to
     Calls,        // long work that adds and removes no object
     All,
 };
@@ -528,6 +529,13 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::TextureViewSetTarget:
     case ProcId::CommandBufferResetCounter:
     case ProcId::CommandBufferSetRecordingMode:
+    case ProcId::CommandBufferSetPointSize:
+    case ProcId::CommandBufferSetTiledCacheAction:
+    case ProcId::CommandBufferSetTiledCacheTileSize:
+    case ProcId::CommandBufferSetComputeOverlapMode:
+    case ProcId::CommandBufferSetConservativeRasterEnable:
+    case ProcId::CommandBufferBindShadingRateImage:
+    case ProcId::CommandBufferShadingRateImagePalette:
     case ProcId::CommandBufferSetMemoryCallback:
     case ProcId::CommandBufferSetMemoryCallbackData:
     case ProcId::CommandBufferSetStencilRef:
@@ -547,6 +555,8 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::BufferGetSize:
     case ProcId::BufferMap:
     case ProcId::CommandBufferBeginRecording:
+    case ProcId::CommandBufferGetCommandMemoryUsed:
+    case ProcId::CommandBufferGetControlMemoryUsed:
     case ProcId::CommandBufferCallCommands:
     case ProcId::CommandBufferBindImage:
     case ProcId::CommandBufferBindImages:
@@ -610,6 +620,8 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::BufferInitialize:
     case ProcId::BufferFinalize:
     case ProcId::CommandBufferInitialize:
+    case ProcId::CommandBufferFinalize:
+    case ProcId::CommandBufferEndRecording:
     case ProcId::CommandBufferAddCommandMemory:
     case ProcId::CommandBufferAddControlMemory:
         return CallLock::ChangeTables;
@@ -634,7 +646,7 @@ GuestAbiDispatcher::GuestAbiDispatcher(TrampolineTable& table) : m_table{table} 
 bool GuestAbiDispatcher::DispatchAtPC(u64 pc, GuestRegisters& regs, GuestMemoryView& memory,
                                       DirectNvnRuntime& runtime) {
     if (m_table.ContainsDiagTrap(pc)) {
-        std::scoped_lock lock{m_calls};
+        std::shared_lock lock{m_tables}; // names are added under it
         const std::string_view name = m_table.DiagTrapName(pc);
         const u64 lr = regs.GetX(30);
         runtime.RecordUnsupportedCall(name.empty() ? "<unknown>" : name);
