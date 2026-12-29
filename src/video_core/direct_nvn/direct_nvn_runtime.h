@@ -517,8 +517,15 @@ private:
     vk::DescriptorSets AllocateDescriptorSet(VkDescriptorSetLayout dsl = VK_NULL_HANDLE);
     /// `retired_tick` is the last submission that may use the old layouts.
     void RebuildProgramReflectedLayouts(ProgramEntry& prog, u64 retired_tick);
-    static void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, bool flushed,
+    enum class PoolSync {
+        FirstUse, // only what the GPU has never seen
+        Changed,  // and what the CPU changed since
+        Flushed,  // everything, as the game asked
+    };
+    static void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                          const GuestMemoryView& mem);
+    static void NoteCpuCopy(MemoryPoolEntry& pool, u64 offset, u64 size,
+                            const GuestMemoryView& mem);
     /// Translates every stage of `prog`. `live` is null when nothing is bound yet.
     bool TranslateProgram(ProgramEntry& prog, std::span<const ShaderDataGuest> stages,
                           const GuestMemoryView& mem, const LiveBindings* live);

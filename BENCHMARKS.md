@@ -1,6 +1,6 @@
 # Direct NVN Benchmarks — Dekubi Ally
 
-> **Scope & Honesty Notice:** Only synthetic isolated microbenchmarks (`direct_nvn_tests.exe`) have been measured so far. Commercial game A/B comparisons (CPU/GPU frame times, 1%/0.1% lows, RAM/VRAM, cold/warm shader cache, and visual parity against the default LLE GPU renderer) are **not yet available** and will be recorded here once Phase 5/6 emulator integration is complete.
+> **Scope:** section 1 is a synthetic test. Section 2 is a first game comparison: one run per renderer, one spot. 1%/0.1% lows and per-frame CPU/GPU times are not measured yet.
 
 ---
 
@@ -19,9 +19,22 @@
 ---
 
 ## 2. Commercial Game A/B Benchmarks (LLE Fallback vs. Direct NVN)
-*Pending Phase 5 (full emulator `sdk` symbol hook + `Core::Memory::Memory` adapter + Maxwell/Ampere `shader_recompiler` bridge + `PresentManager` hook) and Phase 6 controlled A/B playtesting.*
+Ocarina of Time (Switch 2), 2026-12-29, RTX 5060 8 GB, commit `0c7c320fb`, save "Hookshot Get", Link standing still in the
+Kakariko Village doorway. Rates are from the presenter's 10-second reports, the last 50 to 60 s of each run.
 
-| Title / Scene | Renderer | Avg FPS | 1% Low | CPU Frame (ms) | GPU Frame (ms) | RAM (GiB) | VRAM (GiB) | Visual Parity |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| *Pending Phase 6* | LLE (Default) | — | — | — | — | — | — | Baseline |
-| *Pending Phase 6* | Direct NVN | — | — | — | — | — | — | Pending |
+| Renderer | Average FPS | Mean frame | Longest frame | GPU load | RAM (private) | Video memory |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (LLE) | 70 | 14.3 ms | 23 ms | 54% | 7.3 GB | 5.2 GB |
+| Direct NVN | 12 | 81.8 ms | 353 ms | 66% | 12.5 GB | 7.5 GB |
+
+**At `0c7c320fb`, Direct NVN was about 6 times slower here and uses more memory. The default renderer stays the default.**
+
+- The doorway looks the same in both renderers by eye, from screenshots of separate runs. No pixel comparison was made.
+- Host pacing was on for Direct NVN and off for the default renderer; it held no frames in the Direct NVN runs checked.
+- Direct NVN took no screenshot in its own benchmark run (the debug server does not see its frames). The spot is known from
+  runs with the same save and the same button presses.
+- Removing the GPU wait on every present (`0c7c320fb`) took Kakariko from about 10 to mostly 12 to 14 FPS while walking.
+- Not comparing large unchanged buffers (`2444d49de`): same spot, two runs, last 50 s of each: 14 FPS, mean 70 to 71 ms
+  (81.8 before), longest frame 396 and 427 ms. Memory use did not change. Still about 5 times slower than the default
+  renderer. The second run also had a small report copy that was removed before the commit.
+- Castle Town, inside a shop, on that commit: about 16 FPS while walking (one run, no default renderer run to compare).

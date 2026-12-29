@@ -320,11 +320,11 @@ struct GuestSession {
     }
 
     /// Returns the pool's GPU address.
-    u64 InitPool() {
+    u64 InitPool(u64 size = kPoolSize) {
         constexpr u64 kBuilder = 0x2100'0500ULL;
         Call("nvnMemoryPoolBuilderSetDefaults", kBuilder);
         Call("nvnMemoryPoolBuilderSetDevice", kBuilder, kDevice);
-        Call("nvnMemoryPoolBuilderSetStorage", kBuilder, kPoolStorage, kPoolSize);
+        Call("nvnMemoryPoolBuilderSetStorage", kBuilder, kPoolStorage, size);
         Call("nvnMemoryPoolBuilderSetFlags", kBuilder,
              static_cast<u32>(MemoryPoolFlags::CpuCached) |
                  static_cast<u32>(MemoryPoolFlags::GpuCached));
@@ -934,6 +934,62 @@ TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_
     s.Submit(s.EndCommands(kRetryCmd));
     REQUIRE(s.runtime.Stats().unsupported_calls == 3);
     REQUIRE(s.runtime.Stats().direct_draws == 1);
+}
+
+TEST_CASE("Direct NVN takes large ranges of a cached pool only when flushed", "[direct_nvn][abi]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN cached pool test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    constexpr u64 kDst = 128ULL << 10;
+    const u64 pool_gpu = s.InitPool(256ULL << 10);
+    const auto copy_list = [&](u64 cmd, u64 size) {
+        s.BeginCommands(cmd);
+        s.Call("nvnCommandBufferCopyBufferToBuffer", cmd, pool_gpu, pool_gpu + kDst, size, 0);
+        return s.EndCommands(cmd);
+    };
+    const auto copied = [&](u64 list) {
+        s.Submit(list);
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kDst, 4);
+        u32 value = 0;
+        REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kDst, value));
+        return value;
+    };
+    const u64 small_copy = copy_list(0x2100'1600ULL, 256);
+    const u64 large_copy = copy_list(0x2100'1800ULL, 96ULL << 10);
+
+    s.mem.Write(GuestSession::kPoolStorage, u32{1});
+    REQUIRE(copied(large_copy) == 1); // the first use takes everything
+    s.mem.Write(GuestSession::kPoolStorage, u32{2});
+    REQUIRE(copied(large_copy) == 1);
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0, 4);
+    REQUIRE(copied(large_copy) == 2);
+    s.mem.Write(GuestSession::kPoolStorage, u32{3});
+    REQUIRE(copied(small_copy) == 3);
+
+    // A large range used first does not hide a small one inside it.
+    s.mem.Write(GuestSession::kPoolStorage, u32{4});
+    s.mem.Write(GuestSession::kHandles, std::array<u64, 2>{large_copy, small_copy});
+    s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 2, GuestSession::kHandles);
+    s.Call("nvnQueueFinish", GuestSession::kQueue);
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kDst, 4);
+    u32 value = 0;
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kDst, value));
+    REQUIRE(value == 4);
+
+    // Neither do stale CPU bytes replace what the GPU wrote.
+    s.mem.Write(GuestSession::kPoolStorage + kDst, u32{0});
+    s.Submit(large_copy);
+    constexpr u64 kCmd = 0x2100'1A00ULL;
+    constexpr u64 kEnd = 240ULL << 10;
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferCopyBufferToBuffer", kCmd, pool_gpu + kDst, pool_gpu + kEnd, 256, 0);
+    s.Submit(s.EndCommands(kCmd));
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kEnd, 4);
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kEnd, value));
+    REQUIRE(value == 4);
 }
 
 TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list lifetime",

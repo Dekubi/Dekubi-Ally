@@ -82,7 +82,17 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 
 ---
 
+## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `2444d49de`: 19 cases, 5000 assertions pass, normally and once under the validation layer (same two messages).
+- `0c7c320fb`: 18 cases, 4659 assertions pass, also 7 times in a row under `VK_LAYER_KHRONOS_validation`. The layer
+  reports only `VUID-vkCreateDevice-ppEnabledExtensionNames-01387` and `VUID-vkDestroyDevice-device-05137`, as before.
+- Seen on screen with the owner's saves: Link's house, Hyrule Castle courtyard, Kakariko Village, a shop in Castle Town. Walking and camera work.
+- No crash in any run (longest: over 5,300 frames). One compute shader is not translated (73 storage buffers, GitHub issue 5).
+- Speed: see `BENCHMARKS.md`.
+
+---
+
 ## 4. Untested / Not Yet Run
 - Pre-existing `tests` target (`ninja tests`) has 3 unrelated pre-existing compile errors (`pipeline_cache_files.cpp`, `unbacked_fallback.cpp`, `texture_handles.cpp`); untouched by this work.
-- Commercial Switch / Switch 2 game boot and A/B gameplay comparison on Direct NVN have **not** been run yet (awaits Phase 5 full-emulator integration).
+- Direct NVN: saving in the game, restart after a save, Castle Town outdoors, dungeons, and the validation layer inside the game.
 - Existing LLE GPU renderer (`Tegra::GPU` + `Vulkan::RasterizerVulkan`) remains the default and fallback; no changes were made to it.

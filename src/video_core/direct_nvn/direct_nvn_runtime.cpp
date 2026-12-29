@@ -54,6 +54,11 @@ private:
 
 constexpr u64 kPoolChunk = 64ULL << 10;
 
+/// Games must flush what they write to a CPU cached pool. Ocarina of Time does, but small constants
+/// can be used just before their flush, so ranges up to this size are still compared, as is
+/// everything a copy or clear is about to write.
+constexpr u64 kMaxUnflushedCompare = 64ULL << 10;
+
 bool IsIntegerFormat(Format format) {
     switch (format) {
     case Format::R8UI:
@@ -1227,7 +1232,7 @@ u64 DirectNvnRuntime::MemoryPoolMap(u64 pool_vaddr, const GuestMemoryView& mem) 
 
 /// Sends guest bytes to the GPU's copy of a pool. The GPU keeps its own results in cached pools, so
 /// there only what the CPU changed is sent, unless the game itself flushed the range.
-void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, bool flushed,
+void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                                 const GuestMemoryView& mem) {
     const auto mapped = pool.vk_buffer.Mapped();
     if (pool.cpu_copy.empty()) {
@@ -1248,13 +1253,13 @@ void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, boo
             chunk = std::make_unique<u8[]>(kPoolChunk);
             mem.ReadBytes(pool.guest_vaddr + start, chunk.get(), whole);
             std::memcpy(mapped.data() + start, chunk.get(), whole);
-        } else {
+        } else if (mode != PoolSync::FirstUse) {
             const u8* now = mem.TryGetSpan(pool.guest_vaddr + at, part);
             if (now == nullptr) {
                 mem.ReadBytes(pool.guest_vaddr + at, guest.data(), part);
                 now = guest.data();
             }
-            if (flushed) {
+            if (mode == PoolSync::Flushed) {
                 std::memcpy(chunk.get() + begin, now, part);
                 std::memcpy(mapped.data() + at, chunk.get() + begin, part);
             } else {
@@ -1265,6 +1270,18 @@ void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, boo
         at += part;
     }
     pool.vk_buffer.Flush();
+}
+
+/// The CPU has these bytes from the GPU: they are not a change to send back.
+void DirectNvnRuntime::NoteCpuCopy(MemoryPoolEntry& pool, u64 offset, u64 size,
+                                   const GuestMemoryView& mem) {
+    for (u64 at = offset; !pool.cpu_copy.empty() && at < offset + size;) {
+        const u64 part = (std::min)(kPoolChunk - at % kPoolChunk, offset + size - at);
+        if (const auto& chunk = pool.cpu_copy[at / kPoolChunk]) {
+            mem.ReadBytes(pool.guest_vaddr + at, chunk.get() + at % kPoolChunk, part);
+        }
+        at += part;
+    }
 }
 
 void DirectNvnRuntime::MemoryPoolFlushMappedRange(u64 pool_vaddr, s64 offset, u64 size,
@@ -1284,7 +1301,7 @@ void DirectNvnRuntime::MemoryPoolFlushMappedRange(u64 pool_vaddr, s64 offset, u6
         uoffset <= (std::numeric_limits<u64>::max)() - pool.guest_vaddr) {
         auto mapped = pool.vk_buffer.Mapped();
         if (uoffset <= mapped.size() && size <= mapped.size() - uoffset) {
-            SyncPool(pool, uoffset, size, true, mem);
+            SyncPool(pool, uoffset, size, PoolSync::Flushed, mem);
         }
     }
 }
@@ -1308,14 +1325,7 @@ void DirectNvnRuntime::MemoryPoolInvalidateMappedRange(u64 pool_vaddr, s64 offse
         auto mapped = pool.vk_buffer.Mapped();
         if (uoffset <= mapped.size() && size <= mapped.size() - uoffset) {
             mem.WriteBytes(pool.guest_vaddr + uoffset, mapped.data() + uoffset, size);
-            // The CPU has these bytes from the GPU: they are not a change to send back.
-            for (u64 at = uoffset; !pool.cpu_copy.empty() && at < uoffset + size;) {
-                const u64 part = (std::min)(kPoolChunk - at % kPoolChunk, uoffset + size - at);
-                if (const auto& chunk = pool.cpu_copy[at / kPoolChunk]) {
-                    mem.ReadBytes(pool.guest_vaddr + at, chunk.get() + at % kPoolChunk, part);
-                }
-                at += part;
-            }
+            NoteCpuCopy(pool, uoffset, size, mem);
         }
     }
 }
@@ -1526,7 +1536,7 @@ void DirectNvnRuntime::BufferFlushMappedRange(u64 buffer_vaddr, s64 offset, u64 
         uoffset <= (std::numeric_limits<u64>::max)() - pool.guest_vaddr) {
         auto mapped = pool.vk_buffer.Mapped();
         if (uoffset <= mapped.size() && size <= mapped.size() - uoffset) {
-            SyncPool(pool, uoffset, size, true, mem);
+            SyncPool(pool, uoffset, size, PoolSync::Flushed, mem);
         }
     }
 }
@@ -4146,12 +4156,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         u32 pool_id;
         u64 begin;
         u64 end;
+        bool compared;
     };
     std::vector<SyncedRange> synced_ranges;
-    auto sync_guest_buffer = [&](const ResolvedBuffer& res, u64 size) {
+    auto sync_guest_buffer = [&](const ResolvedBuffer& res, u64 size, bool gpu_writes = false) {
+        const bool compare = gpu_writes || size <= kMaxUnflushedCompare;
         if (std::ranges::any_of(synced_ranges, [&](const SyncedRange& range) {
                 return range.pool_id == res.pool_id && range.begin <= res.offset &&
-                       res.offset + size <= range.end;
+                       res.offset + size <= range.end && (range.compared || !compare);
             })) {
             return;
         }
@@ -4168,8 +4180,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         }
         auto mapped = pool.vk_buffer.Mapped();
         if (res.offset <= mapped.size() && size <= mapped.size() - res.offset) {
-            SyncPool(pool, res.offset, size, false, mem);
-            synced_ranges.push_back({res.pool_id, res.offset, res.offset + size});
+            SyncPool(pool, res.offset, size, compare ? PoolSync::Changed : PoolSync::FirstUse, mem);
+            synced_ranges.push_back({res.pool_id, res.offset, res.offset + size, compare});
         }
     };
     VkViewport viewport{0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};
@@ -5040,7 +5052,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         end_render_pass();
                         const auto resolved = ResolveGpuAddress(t.address, t.size, mem);
                         if (resolved && t.size >= 4 && resolved->offset % 4 == 0) {
-                            sync_guest_buffer(*resolved, t.size); // before the GPU writes there
+                            sync_guest_buffer(*resolved, t.size, true);
                             cmd.FillBuffer(resolved->vk_buffer, resolved->offset, t.size & ~3ULL,
                                            t.value);
                             full_barrier();
@@ -5094,7 +5106,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                              Common::DivCeil(height, block.height) * block.bytes;
                             const auto dst = ResolveGpuAddress(t.dst_address, size, mem);
                             if (dst) {
-                                sync_guest_buffer(*dst, size); // before the GPU writes there
+                                sync_guest_buffer(*dst, size, true);
                             }
                             if (dst && level < tex->levels && layer < tex->layers &&
                                 static_cast<u32>(t.region.xoffset) + width <=
@@ -5124,6 +5136,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         }
                     } else if constexpr (std::is_same_v<T, CmdWriteMemory>) {
                         // shortcut: written when the list is submitted, not when the GPU gets here.
+                        // Shaders see it only through ranges up to kMaxUnflushedCompare.
                         // Upgrade when a game reads GPU results right after polling one.
                         const u64 guest_vaddr =
                             t.address != 0 ? guest_address_of(t.address, t.is_counter ? 16U : 4U)
@@ -5323,7 +5336,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                     staging.Flush();
                                     // Mirror into guest CPU memory if host-visible so later
                                     // sync_guest_buffer passes never clobber GPU-updated UBOs.
-                                    const auto& dst_pool = m_pools[res->pool_id - 1];
+                                    auto& dst_pool = m_pools[res->pool_id - 1];
                                     if (dst_pool.alive && dst_pool.guest_vaddr != 0 &&
                                         !HasFlag(dst_pool.flags, MemoryPoolFlags::CpuNoAccess) &&
                                         res->offset <= dst_pool.size &&
@@ -5332,6 +5345,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                                            dst_pool.guest_vaddr) {
                                         mem.WriteBytes(dst_pool.guest_vaddr + res->offset,
                                                        t.data.data(), t.data.size());
+                                        NoteCpuCopy(dst_pool, res->offset, t.data.size(), mem);
                                     }
                                     const VkBufferCopy copy{0, res->offset, t.data.size()};
                                     cmd.CopyBuffer(*staging, res->vk_buffer, copy);
@@ -5535,7 +5549,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         auto dst = ResolveGpuAddress(t.dst_address, t.size, mem);
                         if (src && dst && t.size > 0) {
                             sync_guest_buffer(*src, t.size);
-                            sync_guest_buffer(*dst, t.size); // before the GPU writes there
+                            sync_guest_buffer(*dst, t.size, true);
                             const VkBufferCopy copy{src->offset, dst->offset, t.size};
                             cmd.CopyBuffer(src->vk_buffer, dst->vk_buffer, copy);
                             m_stats.direct_copies++;
