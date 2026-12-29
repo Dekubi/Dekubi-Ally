@@ -83,6 +83,8 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `568caa2e1`: 20 cases, 5403 assertions pass, normally and once under the validation layer (same two messages). Walks: Kakariko
+  6,800 frames, a Castle Town shop 6,900, no crash, same three known log errors.
 - `d708bf3fa`: 20 cases, 5403 assertions pass, normally and once under the validation layer (same two messages). Walks with camera and
   pause menu: Kakariko over 5,900 frames, a Castle Town shop over 5,700, no crash. One more Kakariko run went through a door and
   ended 24 s into the loading screen, so that change of area is not confirmed.

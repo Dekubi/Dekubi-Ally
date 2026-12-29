@@ -42,4 +42,12 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
   the GPU, so single runs vary. GPU timestamps: 55 ms of GPU work per frame before, 33 ms after, taken before the review
   fixes and not repeated. Still about 4 times slower than the default renderer. Not tested on 4 GB video memory.
   Walking on that commit: mostly about 20 FPS in Kakariko and in a Castle Town shop.
+- Texture layouts changed only for textures a shader reads (`568caa2e1`): old and new alternated every 30 frames within one run,
+  two runs, 23 blocks each. New is 1.6 (+-0.9) and 1.2 (+-0.7) ms faster per frame. GPU time is the same.
+  Frames took 52 to 56 ms (18 to 19 FPS) in these runs.
+- **Correction:** the GPU is no longer the limit. It works about 21 ms of a 53 ms frame when other programs leave it alone, and
+  up to 48 ms when they do not. The "10 ms between passes" reported before was mostly waiting that landed on a different
+  step in each run, not a cost of the barriers.
+- CPU samples on `568caa2e1`: the six game cores wait 33 to 39% of their time for the one lock around Direct NVN.
+- Tried and dropped: hardware float atomics on NVIDIA. The shader went from 0.15 to 0.02 ms, about 0.14 ms per frame.
 - Castle Town, inside a shop, on `2444d49de`: about 16 FPS while walking (one run, no default renderer run to compare).

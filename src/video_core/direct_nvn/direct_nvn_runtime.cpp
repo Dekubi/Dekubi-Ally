@@ -4318,7 +4318,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     bool primitive_restart = false;
     std::pair<NvnBufferAddress, u64> bound_ubo{0, 0};
     std::pair<NvnBufferAddress, u64> bound_ssbo{0, 0};
-    std::pair<u32, u32> bound_tex_sampler{0, 0};
+    BoundTexture bound_tex_sampler;
     std::array<BlendStatePod, kMaxMrtAttachments> blend_states{};
     ColorStatePod color_state{};
     ChannelMaskStatePod channel_mask_state{};
@@ -4581,6 +4581,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     // Puts every texture the program reads into the layout its descriptor needs. Layout changes
     // cannot happen inside a render pass, so this runs before ensure_render_pass.
     const auto prepare_textures = [&](const ProgramEntry& prog) {
+        if (!prog.reflected_dsl || prog.reflected_bindings.empty()) {
+            if (auto* tex = live_texture(&bound_tex_sampler);
+                tex != nullptr && tex->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                end_render_pass();
+                TransitionTextureLayout(cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+        }
         for (const auto& rb : prog.reflected_bindings) {
             const bool image = rb.kind == ReflectedBindingKind::StorageImage;
             if (!image && rb.kind != ReflectedBindingKind::CombinedImageSampler) {
@@ -5368,17 +5375,10 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         if (t.use_packed_handle) {
                             bound = packed_texture(static_cast<u32>(t.packed_handle));
                         }
-                        bound_tex_sampler = {bound.first, bound.second};
+                        bound_tex_sampler = bound;
                         const std::size_t st = static_cast<std::size_t>(t.stage);
                         if (st < kNumStages && t.index < kMaxTexSlots) {
                             bound_textures[st][t.index] = bound;
-                        }
-                        if (auto* tex = live_texture(&bound);
-                            tex != nullptr &&
-                            tex->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-                            end_render_pass();
-                            TransitionTextureLayout(cmd, *tex,
-                                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                         }
                     } else if constexpr (std::is_same_v<T, CmdBindSeparateTexture>) {
                         BoundTexture bound =
