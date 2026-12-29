@@ -1473,6 +1473,7 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
     pool.alive = false;
     pool.changed = false;
     pool.gpu_changed = false;
+    pool.gpu_written.clear();
     ClearHeader(pool_vaddr, mem);
 }
 
@@ -1489,8 +1490,21 @@ u64 DirectNvnRuntime::MemoryPoolMap(u64 pool_vaddr, const GuestMemoryView& mem) 
     return pool.guest_vaddr;
 }
 
+/// The submission being replayed writes there. Only for the replay, which alone changes the set.
+void DirectNvnRuntime::NoteGpuWrite(MemoryPoolEntry& pool, u64 offset, u64 size) {
+    constexpr u64 kPage = 4096; // keeps the set small
+    pool.gpu_changed = true;
+    const auto range = SentRange::right_open(Common::AlignDown(offset, kPage),
+                                             Common::AlignUp(offset + size, kPage));
+    if (size != 0 && !boost::icl::contains(pool.gpu_written, range)) {
+        std::scoped_lock contents{ContentsLock(pool)};
+        pool.gpu_written += range;
+    }
+}
+
 /// Sends guest bytes to the GPU's copy of a pool. The GPU keeps its own results in cached pools, so
-/// there only what the CPU changed is sent, unless the game itself flushed the range.
+/// there only what the CPU changed is sent. A flush also sends bytes the CPU set to the same value
+/// again, where the GPU may have written.
 void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                                 const GuestMemoryView& mem) {
     const auto mapped = pool.vk_buffer.Mapped();
@@ -1534,8 +1548,28 @@ void DirectNvnRuntime::SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, Poo
                 now = guest.data();
             }
             if (mode == PoolSync::Flushed) {
-                std::memcpy(chunk.get() + begin, now, part);
-                std::memcpy(mapped.data() + at, chunk.get() + begin, part);
+                const auto copy = [&](u64 from, u64 to) {
+                    std::memcpy(chunk.get() + from % kPoolChunk, now + (from - at), to - from);
+                    std::memcpy(mapped.data() + from, chunk.get() + from % kPoolChunk, to - from);
+                };
+                // Games flush far more than they change. Bytes equal to the last ones sent only need
+                // sending again where the GPU may have replaced them.
+                // shortcut: pools with a read back copy still send everything.
+                u64 done = at;
+                if (!pool.read_back) {
+                    ForEachMissing(pool.gpu_written, at, at + part, [&](u64 from, u64 to) {
+                        if (done < from) {
+                            copy(done, from);
+                        }
+                        CopyChangedBytes({now + (from - at), to - from},
+                                         {chunk.get() + from % kPoolChunk, to - from},
+                                         mapped.subspan(from, to - from));
+                        done = to;
+                    });
+                }
+                if (done < at + part) {
+                    copy(done, at + part);
+                }
             } else {
                 pool.changed |= CopyChangedBytes({now, part}, {chunk.get() + begin, part},
                                                  mapped.subspan(at, part));
@@ -4734,7 +4768,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             return;
         }
         auto& pool = m_pools[res.pool_id - 1];
-        pool.gpu_changed |= gpu_writes;
+        if (gpu_writes) {
+            NoteGpuWrite(pool, res.offset, size);
+        }
         const u64 begin = pool.gpu_base + res.offset;
         // Without a copy to compare with, both ways send every byte.
         const bool whole = compare || pool.cpu_copy.empty();
@@ -5256,7 +5292,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                        rb.indirect_offset == ~0U;
                     if (auto res = resolve_synced(address, size,
                                                   sized ? size : std::min<u64>(size, 4ULL << 20))) {
-                        m_pools[res->pool_id - 1].gpu_changed |= rb.is_written;
+                        if (rb.is_written) {
+                            NoteGpuWrite(m_pools[res->pool_id - 1], res->offset, size);
+                        }
                         // The shader adds the low address bits itself.
                         const u64 low =
                             ssbo ? res->offset % m_device.GetStorageBufferAlignment() : 0;
@@ -5618,7 +5656,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         VkDescriptorBufferInfo ssbo_info{*m_dummy_ubo, 0, 256};
         if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
             if (auto resolved = ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
-                m_pools[resolved->pool_id - 1].gpu_changed = true;
+                NoteGpuWrite(m_pools[resolved->pool_id - 1], resolved->offset, bound_ssbo.second);
                 ssbo_info = {resolved->vk_buffer, resolved->offset, bound_ssbo.second};
             }
         }
@@ -5996,7 +6034,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                     // Mirror into guest CPU memory if host-visible so later
                                     // sync_guest_buffer passes never clobber GPU-updated UBOs.
                                     auto& dst_pool = m_pools[res->pool_id - 1];
-                                    dst_pool.gpu_changed = true;
+                                    NoteGpuWrite(dst_pool, res->offset, t.data.size());
                                     if (dst_pool.alive && dst_pool.guest_vaddr != 0 &&
                                         !HasFlag(dst_pool.flags, MemoryPoolFlags::CpuNoAccess) &&
                                         res->offset <= dst_pool.size &&
@@ -6386,7 +6424,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
                                 if (auto res =
                                         ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
-                                    m_pools[res->pool_id - 1].gpu_changed = true;
+                                    NoteGpuWrite(m_pools[res->pool_id - 1], res->offset,
+                                                 bound_ssbo.second);
                                     ssbo_info = {res->vk_buffer, res->offset, bound_ssbo.second};
                                 }
                             }

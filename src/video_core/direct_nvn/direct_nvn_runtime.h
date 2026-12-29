@@ -278,6 +278,8 @@ private:
         bool gpu_changed = false; // by the submission being replayed, only used by the replay
         // Cached pools: guest bytes as last sent to the GPU, in chunks made on first use.
         std::vector<std::unique_ptr<u8[]>> cpu_copy;
+        // Where the GPU may ever have written: there cpu_copy does not tell what the GPU has.
+        boost::icl::interval_set<u64> gpu_written;
     };
 
     struct BufferEntry {
@@ -575,8 +577,9 @@ private:
     enum class PoolSync {
         FirstUse, // only what the GPU has never seen
         Changed,  // and what the CPU changed since
-        Flushed,  // everything, as the game asked
+        Flushed,  // the same, and all of it where the GPU may have written
     };
+    void NoteGpuWrite(MemoryPoolEntry& pool, u64 offset, u64 size);
     void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                          const GuestMemoryView& mem);
     vk::Buffer CreatePoolBuffer(const MemoryPoolEntry& pool, Vulkan::MemoryUsage usage) const;

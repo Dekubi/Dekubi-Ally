@@ -1302,6 +1302,50 @@ TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_
     REQUIRE(s.runtime.Stats().direct_draws == draws);
 }
 
+TEST_CASE("Direct NVN sends a flushed value again after the GPU replaced it",
+          "[direct_nvn][buffer]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN flush after GPU write test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const std::vector<u8> zero(0x1000);
+    s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), zero.size());
+    const u64 gpu = s.InitPool();
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    const auto flush = [&s](u32 value) {
+        s.mem.Write(GuestSession::kPoolStorage, value);
+        s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0, 0x100);
+    };
+    const auto run = [&s](const auto& record) {
+        s.BeginCommands(kCmd);
+        record();
+        s.mem.Write(GuestSession::kHandles, s.EndCommands(kCmd));
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+        s.Call("nvnQueueFinish", GuestSession::kQueue);
+    };
+    const auto keep = [&](u64 offset) {
+        s.Call("nvnCommandBufferCopyBufferToBuffer", kCmd, gpu, gpu + offset, 4, 0);
+    };
+    flush(7);
+    run([&] { keep(0x400); });
+    flush(9); // a change
+    run([&] { keep(0x404); });
+    run([&] {
+        s.Call("nvnCommandBufferClearBuffer", kCmd, gpu, 4, 5);
+        s.Call("nvnCommandBufferBarrier", kCmd, 0xFF);
+        keep(0x408);
+    });
+    flush(9); // the CPU's last value once more, over the GPU's
+    run([&] { keep(0x40C); });
+    // Only now, as the game would then have the GPU's value.
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x400, 0x10);
+    std::array<u32, 4> kept{};
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x400, kept));
+    REQUIRE(kept == std::array<u32, 4>{7, 9, 5, 9});
+}
+
 TEST_CASE("Direct NVN takes large ranges of a cached pool only when flushed", "[direct_nvn][abi]") {
     HeadlessVulkanFixture vk;
     if (!vk.available) {
