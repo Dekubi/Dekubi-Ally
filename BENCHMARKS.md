@@ -79,6 +79,13 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
 - ASTC textures kept as BC3 instead of RGBA8 (`101b58d44`): the game had allocated 8.2 GB of GPU memory on an 8 GB card, and 1.7 GB of it
   sat in system memory. Now 5.1 GB, of which 0.1 GB. Private memory 12.0 to 8.9 GB. Frames went from 44 to 59 ms down to 37 to 39 ms, compared
   across separate runs (old and new cannot alternate in one run).
+- Newest build (`0d9b9b440`), one run standing still: about 32 ms per frame (31 FPS), 6.6 GB of video memory in use on the whole card, GPU 35 to 40%
+  busy. The build before it took about 30 ms in one run; the difference is within what separate runs vary.
+- Gains since `749e7f90d`, each alternated within one run: called lists looked up once 2.9 (+-0.3) ms (`fc2c2e505`), synced buffers remembered 2.0
+  (+-0.5) ms (`b80befac3`), draws trimmed 1.1 (+-0.5) ms (`d6568d724`), tables that never move 0.7 (+-0.3) ms (`75e8cd33f`). Separate runs still vary
+  from 27.5 to 32 ms, so their sum is not visible there.
+- Timelines of both renderers: the game's own CPU threads limit Direct NVN. 26.3 ms of guest CPU work per frame on the critical path, 8.5 ms with the
+  default renderer.
 - Finding the bytes to send without building a set (`749e7f90d`): old and new alternated within one run, 48 pairs. 2.2 (+-0.3) ms less per frame,
   34.9 to 32.7 ms (about 30 FPS). Not compared with the default renderer again.
 - Tried and dropped: flushes that hold a pool's lock for 64 KiB at a time, 0.5 (+-0.2) ms slower.

@@ -299,11 +299,25 @@ private:
         vk::ImageView view;
     };
 
+    /// What the texture's memory holds. Textures made alike in the same memory share it. Only for
+    /// the replay's owner.
+    struct TextureContents {
+        VkImageLayout current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        // Tiled texels in pool memory, copied to the image before its first use.
+        u32 packaged_size = 0; // 0 = none, or the GPU wrote the image first
+        u64 linear_upload_tick = 0;
+        bool gpu_written = false; // the image is newer than the pool
+        vk::Image image;
+        vk::ImageView image_view;
+        std::vector<CachedView> views;
+    };
+
     struct TextureEntry {
         u32 generation = 0;
         bool alive = false;
         TextureBuilderPod builder{};
         u32 pool_id = 0;
+        u32 pool_generation = 0;
         u64 pool_vaddr = 0;
         u64 pool_offset = 0;
         TextureTarget target = TextureTarget::Target2D;
@@ -317,24 +331,18 @@ private:
         u32 levels = 1;
         u32 samples = 0;
         u64 storage_size = 0;
-        VkImageLayout current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         std::array<u8, 4> swizzle{2, 3, 4, 5};
         u32 depth_stencil_mode = 0;
         u32 layers = 1; // array layers (faces included); depth is only for 3D images
         bool storage = false;
-        // Tiled texels in pool memory, copied to the image before its first use.
-        u32 packaged_size = 0; // 0 = none, or the GPU wrote the image first
+        u32 initial_packaged_size = 0;
         std::optional<u32> packaged_block_height_log2; // the default when the game gave no layout
         std::vector<u8> packaged_data; // the texels when they are not in the pool already
         // Linear texture (row pitch in bytes, 0 = tiled): the CPU writes its texels in the pool.
         u32 stride = 0;
-        u64 linear_upload_tick = 0;
-        bool gpu_written = false; // the image is newer than the pool
         // Made at the first use: games initialize thousands of textures long before drawing them.
         VkImageCreateInfo image_info{};
-        vk::Image image;
-        vk::ImageView image_view;
-        std::vector<CachedView> views;
+        std::shared_ptr<TextureContents> gpu;
     };
 
     struct SamplerEntry {
@@ -554,6 +562,8 @@ private:
     void WaitQueueTick(QueueEntry& queue, u64 target_tick);
     void ReclaimDeferredResources(u64 completed_tick);
     void ReleaseFinalizedTextures();
+    /// Does what TextureInitialize and TexturePoolRegisterTexture left to the replay.
+    void ApplyTextureChanges();
     void EnsureImage(TextureEntry& tex);
     void ReleaseTexture(TextureEntry& tex);
     void InitSharedLayouts();
@@ -641,11 +651,67 @@ private:
     vk::ImageView m_dummy_image_view;
     vk::Sampler m_dummy_sampler;
 
-    u32 m_next_generation = 1;
+    std::atomic<u32> m_next_generation = 1;
     NvnBufferAddress m_next_gpu_va = 0x1'0000'0000ULL;
-    u64 m_next_command_handle = 1;
+    std::atomic<u64> m_next_command_handle = 1;
     u64 m_global_submitted_tick = 0;
 
+    /// Games make thousands of objects per frame, on all threads. Entries never move, so looking one
+    /// up takes no lock. As in NVN, one thread at a time may make or finalize a given object.
+    template <typename T>
+    class ObjectTable {
+    public:
+        u32 size() const noexcept {
+            return m_size.load(std::memory_order_acquire);
+        }
+        T& operator[](std::size_t index) noexcept {
+            return m_chunks[index / kChunk][index % kChunk];
+        }
+        const T& operator[](std::size_t index) const noexcept {
+            return m_chunks[index / kChunk][index % kChunk];
+        }
+        /// The id of the new entry, or 0 when the table is full.
+        u32 Add(T entry) {
+            std::scoped_lock lock{m_mutex};
+            u32 id = 0;
+            if (!m_free.empty()) {
+                id = m_free.back();
+                m_free.pop_back();
+            } else {
+                id = m_size.load(std::memory_order_relaxed) + 1;
+                if (id > kChunk * kChunks) {
+                    return 0;
+                }
+                if (auto& chunk = m_chunks[(id - 1) / kChunk]; !chunk) {
+                    chunk = std::make_unique<T[]>(kChunk);
+                }
+            }
+            (*this)[id - 1] = std::move(entry);
+            if (id > m_size.load(std::memory_order_relaxed)) {
+                m_size.store(id, std::memory_order_release);
+            }
+            return id;
+        }
+        /// False when that object is gone already.
+        bool Remove(u32 id, u32 generation) {
+            std::scoped_lock lock{m_mutex};
+            auto& entry = (*this)[id - 1];
+            if (!entry.alive || entry.generation != generation) {
+                return false;
+            }
+            entry.alive = false;
+            m_free.push_back(id);
+            return true;
+        }
+
+    private:
+        static constexpr u32 kChunk = 1024;
+        static constexpr u32 kChunks = 4096;
+        std::array<std::unique_ptr<T[]>, kChunks> m_chunks;
+        std::atomic<u32> m_size{0};
+        std::vector<u32> m_free;
+        std::mutex m_mutex; // to add and remove
+    };
     std::vector<DeviceEntry> m_devices;
     std::vector<QueueEntry> m_queues;
     std::vector<MemoryPoolEntry> m_pools;
@@ -663,22 +729,25 @@ private:
     mutable std::mutex m_flight_mutex;
     u64 m_recording_tick = 0;
     std::map<NvnBufferAddress, u32> m_pool_intervals; // gpu_base -> 1-based pool_id
-    std::vector<BufferEntry> m_buffers;
-    std::vector<u32> m_free_buffers; // ids: games make thousands of buffers per frame
-    std::vector<TextureEntry> m_textures;
+    ObjectTable<BufferEntry> m_buffers;
+    ObjectTable<TextureEntry> m_textures;
     std::vector<SamplerEntry> m_samplers;
     std::vector<TexturePoolEntry> m_texture_pools;
     std::vector<SamplerPoolEntry> m_sampler_pools;
     std::vector<ProgramEntry> m_programs;
-    std::vector<CommandBufferEntry> m_cmd_buffers;
+    ObjectTable<CommandBufferEntry> m_cmd_buffers;
     /// One for several command buffers: a game that records one on two threads must not break us.
+    /// Taken before m_lists_mutex.
     mutable std::array<std::mutex, 64> m_recording;
     /// The game may end a recording while a replay runs, so a replay keeps the lists it is in.
     std::shared_ptr<const RecordedCommandList> FindList(NvnCommandHandle handle) const;
+    /// Lists that call it do not replay it any more. Needs m_lists_mutex; let go of the result
+    /// without it, as freeing a list takes long.
+    std::shared_ptr<const RecordedCommandList> DropList(NvnCommandHandle handle);
     mutable std::mutex m_lists_mutex; // for m_recorded_lists, taken last
     std::unordered_map<NvnCommandHandle, std::shared_ptr<const RecordedCommandList>> m_recorded_lists;
     std::multimap<std::pair<u32, u64>, ListMemory> m_list_memory; // (pool id, start) -> list
-    u64 m_next_chunk_serial = 1;
+    std::atomic<u64> m_next_chunk_serial = 1;
     std::vector<SyncEntry> m_syncs;
     std::vector<EventEntry> m_events;
     std::set<u64> m_cpu_event_storage; // guest addresses nvnEventSignal has written
@@ -699,6 +768,7 @@ private:
     std::condition_variable_any m_work_changed;
     u64 m_cpu_signals = 1;
     u32 m_unfinished_presents = 0;
+    u64 m_queued_presents = 0; // ever
     std::thread::id m_replay_owner{}; // may replay, and change what a replay uses
     std::unique_ptr<GuestMemoryView> m_replay_memory;
     void ReplayLoop(std::stop_token stop);
@@ -725,7 +795,29 @@ private:
     std::map<std::pair<u64, u64>, std::vector<std::pair<PipelineKey, vk::Pipeline>>> m_pipelines;
     std::vector<std::pair<u64, vk::Pipeline>> m_compute_pipelines;
     std::vector<DeferredResource> m_deferred_destruction;
+    /// The game makes textures while a replay runs, which finds the changes before its next
+    /// submission. Guards the four below. Taken after m_mutex, never while waiting.
+    std::mutex m_texture_changes_mutex;
     std::vector<std::pair<u32, u64>> m_finalized_textures; // id, present that releases it
+    std::vector<std::pair<u32, u32>> m_new_textures; // id, generation
+    std::vector<u32> m_renewed_textures; // ids made again from the same memory
+    struct NewSlot {
+        u32 pool_id = 0;
+        u32 pool_generation = 0;
+        std::size_t index = 0;
+        TexturePoolEntry::Slot slot{};
+    };
+    std::vector<NewSlot> m_new_slots;
+    /// By id - 1: the generation of a texture the replay may use, or 0. Only for the replay's owner:
+    /// a stale id in an old list must not lead to an entry the game is just filling again.
+    std::vector<u32> m_live_textures;
+    /// The live textures that may share their contents, by pool id and offset. For the same owner.
+    std::multimap<std::pair<u32, u64>, u32> m_textures_by_memory;
+    TextureEntry* ReplayTexture(u32 id) {
+        return id != 0 && id <= m_live_textures.size() && m_live_textures[id - 1] != 0
+                   ? &m_textures[id - 1]
+                   : nullptr;
+    }
 
     DirectNvnStats m_stats{};
     u64 m_counter = 0; // see CmdWriteMemory

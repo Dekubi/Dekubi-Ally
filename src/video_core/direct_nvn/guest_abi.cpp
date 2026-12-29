@@ -477,9 +477,8 @@ namespace {
 
 enum class CallLock {
     None,         // only guest memory of the caller, or the runtime has its own locks for it
-    ReadTables,   // looks objects up, or records into the caller's command buffer
-    ChangeTables, // adds, removes or changes buffers and command buffers, which a replay never uses,
-                  // or command lists, which a replay holds on to
+    ReadTables,   // looks objects up, or makes, changes and removes buffers, textures, command
+                  // buffers and command lists, which have their own locks
     Calls,        // work for the queues, in order
     All,          // the replay stops for these
 };
@@ -762,7 +761,9 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::CommandBufferSetShadingRatePaletteMode:
     case ProcId::CommandBufferSignalEvent:
     case ProcId::CommandBufferWaitEvent:
-        return CallLock::ReadTables;
+    case ProcId::TextureInitialize:
+    case ProcId::TextureFinalize:
+    case ProcId::TexturePoolRegisterTexture:
     case ProcId::BufferInitialize:
     case ProcId::BufferFinalize:
     case ProcId::CommandBufferInitialize:
@@ -770,7 +771,8 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::CommandBufferEndRecording:
     case ProcId::CommandBufferAddCommandMemory:
     case ProcId::CommandBufferAddControlMemory:
-        return CallLock::ChangeTables;
+        return CallLock::ReadTables;
+    case ProcId::QueueWaitSync:
     case ProcId::QueueSubmitCommands:
     case ProcId::QueueFlush:
     case ProcId::QueueFinish:
@@ -820,9 +822,6 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         break;
     case CallLock::ReadTables:
         read.lock();
-        break;
-    case CallLock::ChangeTables:
-        change.lock();
         break;
     case CallLock::Calls:
         calls.lock();

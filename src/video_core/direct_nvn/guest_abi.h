@@ -147,7 +147,8 @@ private:
     // Always in this order. A thread with only m_tables must not take m_calls or the runtime's own
     // mutex, as a replay holds both for many milliseconds.
     std::mutex m_calls;         // everything the runtime does not do in parallel, such as replay
-    std::shared_mutex m_tables; // which objects exist: to add or remove one, hold it alone
+    std::shared_mutex m_tables; // which objects exist, but for buffers, textures and command buffers:
+                                // to add or remove one, hold it alone
     TrampolineTable& m_table;
     bool m_call_trace = false;
     u64 m_trace_after_presents = 0;

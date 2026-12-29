@@ -314,7 +314,7 @@ bool CoversBc3Blocks(u32 x, u32 y, u32 width, u32 height, u32 level_width, u32 l
 }
 
 template <typename T>
-u32 AllocateSlot(std::vector<T>& table, u32& next_gen) {
+u32 AllocateSlot(std::vector<T>& table, std::atomic<u32>& next_gen) {
     for (std::size_t i = 0; i < table.size(); ++i) {
         if (!table[i].alive) {
             table[i] = T{};
@@ -422,6 +422,7 @@ DirectNvnRuntime::ReplayOwner::ReplayOwner(DirectNvnRuntime& runtime, const Gues
         }
     }
     m_lock.lock();
+    runtime.ApplyTextureChanges();
 }
 
 DirectNvnRuntime::ReplayOwner::~ReplayOwner() {
@@ -1195,6 +1196,19 @@ bool DirectNvnRuntime::QueueWaitSync(u64 queue_vaddr, u64 sync_vaddr, const Gues
         return false;
     }
     // Single graphics queue: prior submissions on the same queue are already serialized.
+    {
+        std::scoped_lock lock{m_work_mutex};
+        bool here = !s.signaled || s.queue_id == 0 || s.queue_id == qhdr->id;
+        for (const auto& work : m_held_work) {
+            if (work.sync_vaddr == sync_vaddr) {
+                here = work.queue_vaddr == queue_vaddr; // the last fence counts
+            }
+        }
+        if (here) {
+            return true;
+        }
+    }
+    const ReplayOwner owner{*this, mem};
     if (s.signaled && s.queue_id != 0 && s.queue_id != qhdr->id && s.queue_id <= m_queues.size()) {
         auto& other = m_queues[s.queue_id - 1];
         if (other.alive && other.generation == s.queue_generation) {
@@ -1219,7 +1233,8 @@ SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestM
             return work.sync_vaddr == sync_vaddr;
         });
     };
-    if (queued()) {
+    // The sync may be queued more than once: its last fence counts.
+    while (queued()) {
         if (timeout_ns == 0) {
             return SyncWaitResult::TimeoutExpired;
         }
@@ -1231,7 +1246,7 @@ SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestM
         } else {
             // A day is longer than any wait, and does not overflow the clock.
             constexpr u64 kDay = 86'400'000'000'000ULL;
-            if (!m_work_changed.wait_for(lock, std::chrono::nanoseconds{std::min(timeout_ns, kDay)},
+            if (!m_work_changed.wait_for(lock, std::chrono::nanoseconds{std::min(left(), kDay)},
                                          ready)) {
                 return SyncWaitResult::TimeoutExpired;
             }
@@ -1240,14 +1255,17 @@ SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestM
             // shortcut: the work runs now, before the signal it waits for. Upgrade when a game waits
             // for a fence before it signals the event (see the log).
             lock.unlock();
-            const ReplayOwner owner{*this, mem};
-            lock.lock();
-            // Its signal may have come meanwhile, and what is queued now may be later work.
-            if (queued()) {
-                lock.unlock();
-                RunHeldWork(true, mem, sync_vaddr);
+            {
+                const ReplayOwner owner{*this, mem}; // takes m_work_mutex when it goes, too
                 lock.lock();
+                // Its signal may have come meanwhile, and what is queued now may be later work.
+                const bool still_queued = queued();
+                lock.unlock();
+                if (still_queued) {
+                    RunHeldWork(true, mem, sync_vaddr);
+                }
             }
+            lock.lock();
         }
     }
     const auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem);
@@ -1434,11 +1452,12 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
     if (pool.gpu_base != 0) {
         m_pool_intervals.erase(pool.gpu_base);
     }
+    std::vector<std::shared_ptr<const RecordedCommandList>> dropped; // freed after the lock
     std::scoped_lock lists_lock{m_lists_mutex};
     const auto lists_begin = m_list_memory.lower_bound({hdr->id, 0});
     const auto lists_end = m_list_memory.lower_bound({hdr->id + 1, 0});
     for (auto it = lists_begin; it != lists_end; ++it) {
-        m_recorded_lists.erase(it->second.handle);
+        dropped.push_back(DropList(it->second.handle));
     }
     m_list_memory.erase(lists_begin, lists_end);
     if (pool.vk_buffer) {
@@ -1450,13 +1469,6 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
         copy.retired_tick = m_global_submitted_tick;
         copy.buffer = std::move(pool.read_back);
         m_deferred_destruction.push_back(std::move(copy));
-    }
-    // A new pool may get this id, and must not get these textures back.
-    for (const auto& finalized : m_finalized_textures) {
-        auto& tex = m_textures[finalized.first - 1];
-        if (tex.pool_id == hdr->id) {
-            tex.builder = {};
-        }
     }
     pool.alive = false;
     pool.changed = false;
@@ -1704,23 +1716,15 @@ bool DirectNvnRuntime::BufferInitialize(u64 buffer_vaddr, const BufferBuilderPod
         builder.size > pool.size - builder.offset) {
         return false;
     }
-    u32 id = 0;
-    if (m_free_buffers.empty()) {
-        m_buffers.emplace_back();
-        id = static_cast<u32>(m_buffers.size());
-    } else {
-        id = m_free_buffers.back();
-        m_free_buffers.pop_back();
-    }
-    auto& buf = m_buffers[id - 1];
-    buf = {.generation = m_next_generation++, .alive = true};
+    BufferEntry buf{.generation = m_next_generation++, .alive = true};
     buf.pool_id = phdr->id;
     buf.pool_generation = pool.generation;
     buf.pool_vaddr = builder.pool_vaddr;
     buf.offset = builder.offset;
     buf.size = builder.size;
     buf.gpu_addr = pool.gpu_base != 0 ? (pool.gpu_base + builder.offset) : 0;
-    return WriteHeader(buffer_vaddr, Magic::Buffer, id, buf.generation, mem);
+    const u32 id = m_buffers.Add(buf);
+    return id != 0 && WriteHeader(buffer_vaddr, Magic::Buffer, id, buf.generation, mem);
 }
 
 void DirectNvnRuntime::BufferFinalize(u64 buffer_vaddr, GuestMemoryView& mem) {
@@ -1728,10 +1732,7 @@ void DirectNvnRuntime::BufferFinalize(u64 buffer_vaddr, GuestMemoryView& mem) {
     if (!hdr || hdr->id > m_buffers.size()) {
         return;
     }
-    auto& buf = m_buffers[hdr->id - 1];
-    if (buf.alive && buf.generation == hdr->generation) {
-        buf.alive = false;
-        m_free_buffers.push_back(hdr->id);
+    if (m_buffers.Remove(hdr->id, hdr->generation)) {
         ClearHeader(buffer_vaddr, mem);
     }
 }
@@ -1877,13 +1878,13 @@ u64 DirectNvnRuntime::TextureBuilderGetStorageAlignment(const TextureBuilderPod&
 }
 
 void DirectNvnRuntime::EnsureImage(TextureEntry& tex) {
-    if (tex.image) {
+    if (tex.gpu->image) {
         return;
     }
-    tex.image = m_memory_allocator.CreateImage(tex.image_info);
+    tex.gpu->image = m_memory_allocator.CreateImage(tex.image_info);
     if (GetTextureView(tex, {}, ViewUse::Sampled) != VK_NULL_HANDLE) {
-        tex.image_view = std::move(tex.views.back().view);
-        tex.views.clear();
+        tex.gpu->image_view = std::move(tex.gpu->views.back().view);
+        tex.gpu->views.clear();
     }
 }
 
@@ -1892,12 +1893,12 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
                                              std::optional<Shader::TextureType> shader_type) {
     EnsureImage(tex);
     const TextureViewPod key = view.flags != 0 ? view : TextureViewPod{};
-    if (key.flags == 0 && use == ViewUse::Sampled && tex.image_view &&
+    if (key.flags == 0 && use == ViewUse::Sampled && tex.gpu->image_view &&
         (!shader_type || ShaderViewType(ToVkViewType(tex.target), *shader_type) ==
                              ToVkViewType(tex.target))) {
-        return *tex.image_view;
+        return *tex.gpu->image_view;
     }
-    for (const auto& cached : tex.views) {
+    for (const auto& cached : tex.gpu->views) {
         if (cached.use == use && cached.pod == key && cached.shader_type == shader_type) {
             return *cached.view;
         }
@@ -1991,7 +1992,7 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
         .pNext = nullptr,
         .usage = usage,
     };
-    tex.views.push_back({
+    tex.gpu->views.push_back({
         .pod = key,
         .use = use,
         .shader_type = shader_type,
@@ -1999,7 +2000,7 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .pNext = &usage_info,
             .flags = 0,
-            .image = *tex.image,
+            .image = *tex.gpu->image,
             .viewType = type,
             .format = IsAstc(format) && IsBc3(tex.vk_format) ? AstcToBc3(ToVkFormat(format))
                                                              : ToVkFormat(format),
@@ -2018,7 +2019,7 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
                 },
         }),
     });
-    return *tex.views.back().view;
+    return *tex.gpu->views.back().view;
 }
 
 bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilderPod& builder,
@@ -2058,21 +2059,29 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
     }
 
     u32 pool_id = 0;
+    u32 pool_generation = 0;
     if (builder.pool_vaddr != 0) {
         if (auto phdr = ReadAndVerifyHeader(builder.pool_vaddr, Magic::MemoryPool, mem)) {
             pool_id = phdr->id;
+            pool_generation = phdr->generation;
         }
     }
 
     // Games make their render targets anew each frame and expect what the memory held before.
-    const auto same = std::ranges::find_if(m_finalized_textures, [&](const auto& finalized) {
-        const auto& old = m_textures[finalized.first - 1];
-        return old.gpu_written && old.pool_id == pool_id && old.builder == builder;
-    });
-    if (pool_id != 0 && builder.packaged_size == 0 && same != m_finalized_textures.end()) {
-        const u32 id = same->first;
-        m_finalized_textures.erase(same);
-        return WriteHeader(texture_vaddr, Magic::Texture, id, m_textures[id - 1].generation, mem);
+    if (pool_id != 0 && builder.packaged_size == 0) {
+        std::scoped_lock lock{m_texture_changes_mutex};
+        const auto same = std::ranges::find_if(m_finalized_textures, [&](const auto& finalized) {
+            const auto& old = m_textures[finalized.first - 1];
+            return old.pool_id == pool_id && old.pool_generation == pool_generation &&
+                   old.builder == builder;
+        });
+        if (same != m_finalized_textures.end()) {
+            const u32 id = same->first;
+            m_finalized_textures.erase(same);
+            m_renewed_textures.push_back(id);
+            return WriteHeader(texture_vaddr, Magic::Texture, id, m_textures[id - 1].generation,
+                               mem);
+        }
     }
 
     const bool is_depth = IsDepthFormat(fmt);
@@ -2137,10 +2146,11 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
 
-    const u32 id = AllocateSlot(m_textures, m_next_generation);
-    auto& tex = m_textures[id - 1];
+    TextureEntry tex{.generation = m_next_generation++, .alive = true};
+    tex.gpu = std::make_shared<TextureContents>();
     tex.builder = builder;
     tex.pool_id = pool_id;
+    tex.pool_generation = pool_generation;
     tex.pool_vaddr = builder.pool_vaddr;
     tex.pool_offset = builder.pool_offset;
     tex.target = static_cast<TextureTarget>(builder.target);
@@ -2155,36 +2165,32 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
     tex.swizzle = builder.swizzle;
     tex.depth_stencil_mode = builder.depth_stencil_mode;
     tex.storage = storage;
-    tex.packaged_size = builder.packaged_size;
+    tex.gpu->packaged_size = builder.packaged_size;
     tex.packaged_block_height_log2 = builder.packaged_size != 0
                                          ? std::optional<u32>{builder.packaged_block_height_log2}
                                          : std::nullopt;
     tex.stride = builder.stride;
-    tex.linear_upload_tick = 0;
-    tex.gpu_written = false;
-    tex.views.clear();
     tex.levels = levels;
     tex.samples = builder.samples;
     tex.storage_size = TextureBuilderGetStorageSize(builder);
-    tex.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.image_info = image_info;
     const bool packaged_in_pool =
         pool_id != 0 && pool_id <= m_pools.size() && m_pools[pool_id - 1].guest_vaddr != 0 &&
         builder.packaged_data_vaddr == m_pools[pool_id - 1].guest_vaddr + tex.pool_offset &&
         tex.pool_offset <= m_pools[pool_id - 1].size &&
-        tex.packaged_size <= m_pools[pool_id - 1].size - tex.pool_offset;
-    if (builder.packaged_data_vaddr != 0 && packaged_in_pool && tex.packaged_size != 0) {
+        tex.gpu->packaged_size <= m_pools[pool_id - 1].size - tex.pool_offset;
+    if (builder.packaged_data_vaddr != 0 && packaged_in_pool && tex.gpu->packaged_size != 0) {
         // The first use reads the texels from the pool.
     } else if (builder.packaged_data_vaddr != 0) {
         // The game may free its copy once the texture is initialized.
-        tex.packaged_data.resize(tex.packaged_size);
+        tex.packaged_data.resize(tex.gpu->packaged_size);
         if (tex.packaged_data.empty() ||
             !mem.ReadBytes(builder.packaged_data_vaddr, tex.packaged_data.data(),
                            tex.packaged_data.size())) {
-            tex.packaged_size = 0;
+            tex.gpu->packaged_size = 0;
             RecordUnsupportedCall("nvnTextureBuilderSetPackagedTextureData(without layout)");
         }
-    } else if (tex.packaged_size == 0 && tex.stride == 0 && tex.samples <= 1 && !is_depth &&
+    } else if (tex.gpu->packaged_size == 0 && tex.stride == 0 && tex.samples <= 1 && !is_depth &&
                target != TextureTarget::TargetBuffer && pool_id != 0 && pool_id <= m_pools.size() &&
                m_pools[pool_id - 1].guest_vaddr != 0 && m_pools[pool_id - 1].host_visible &&
                tex.pool_offset <= m_pools[pool_id - 1].size &&
@@ -2193,10 +2199,17 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
         // The CPU can load the texels straight into the pool.
         // shortcut: they are copied once, at the first use. Copy again on a flush of their range
         // when a game rewrites a texture in place.
-        tex.packaged_size = static_cast<u32>(tex.storage_size);
+        tex.gpu->packaged_size = static_cast<u32>(tex.storage_size);
     }
 
-    return WriteHeader(texture_vaddr, Magic::Texture, id, tex.generation, mem);
+    tex.initial_packaged_size = tex.gpu->packaged_size;
+    const u32 generation = tex.generation;
+    const u32 id = m_textures.Add(std::move(tex));
+    if (id != 0) {
+        std::scoped_lock lock{m_texture_changes_mutex};
+        m_new_textures.emplace_back(id, generation);
+    }
+    return id != 0 && WriteHeader(texture_vaddr, Magic::Texture, id, generation, mem);
 }
 
 void DirectNvnRuntime::TextureFinalize(u64 texture_vaddr, GuestMemoryView& mem) {
@@ -2211,34 +2224,105 @@ void DirectNvnRuntime::TextureFinalize(u64 texture_vaddr, GuestMemoryView& mem) 
     // The GPU reads the pool's descriptor, not this object, so commands recorded so far may still
     // use the texture when the game submits them.
     // shortcut: kept for two presents, longer if a game submits older command buffers.
-    m_finalized_textures.emplace_back(hdr->id, m_stats.direct_presents + 2);
+    u64 release = 2;
+    {
+        std::scoped_lock lock{m_work_mutex};
+        release += m_queued_presents;
+    }
     ClearHeader(texture_vaddr, mem);
+    std::scoped_lock lock{m_texture_changes_mutex};
+    m_finalized_textures.emplace_back(hdr->id, release);
+}
+
+void DirectNvnRuntime::ApplyTextureChanges() {
+    std::scoped_lock lock{m_texture_changes_mutex};
+    // The CPU may have loaded other texels since, unless the GPU wrote the memory.
+    const auto renew = [this](TextureEntry& tex) {
+        if (!tex.gpu->gpu_written) {
+            ReleaseTexture(tex);
+            tex.gpu->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            tex.gpu->linear_upload_tick = 0;
+            tex.gpu->packaged_size = tex.initial_packaged_size;
+        }
+    };
+    for (const auto& [id, generation] : m_new_textures) {
+        if (m_live_textures.size() < id) {
+            m_live_textures.resize(id);
+        }
+        m_live_textures[id - 1] = generation;
+        auto& tex = m_textures[id - 1];
+        if (tex.pool_id == 0 || tex.builder.packaged_size != 0) {
+            continue;
+        }
+        const std::pair key{tex.pool_id, tex.pool_offset};
+        const auto [begin, end] = m_textures_by_memory.equal_range(key);
+        const auto same = std::find_if(begin, end, [&](const auto& other) {
+            const auto& old = m_textures[other.second - 1];
+            return old.pool_generation == tex.pool_generation && old.builder == tex.builder;
+        });
+        if (same != end) {
+            tex.gpu = m_textures[same->second - 1].gpu;
+            renew(tex);
+        }
+        m_textures_by_memory.emplace(key, id);
+    }
+    m_new_textures.clear();
+    for (const u32 id : m_renewed_textures) {
+        renew(m_textures[id - 1]);
+    }
+    m_renewed_textures.clear();
+    for (const auto& change : m_new_slots) {
+        auto& pool = m_texture_pools[change.pool_id - 1];
+        if (pool.alive && pool.generation == change.pool_generation) {
+            pool.slots[change.index] = change.slot;
+        }
+    }
+    m_new_slots.clear();
 }
 
 void DirectNvnRuntime::ReleaseFinalizedTextures() {
-    std::erase_if(m_finalized_textures, [this](const auto& finalized) {
-        if (finalized.second > m_stats.direct_presents) {
+    ApplyTextureChanges(); // may name a texture that goes now
+    u64 presents = 0;
+    {
+        std::scoped_lock lock{m_work_mutex};
+        presents = m_queued_presents - m_unfinished_presents + 1; // with the one that runs now
+    }
+    std::scoped_lock lock{m_texture_changes_mutex};
+    std::erase_if(m_finalized_textures, [&](const auto& finalized) {
+        if (finalized.second > presents) {
             return false;
         }
-        ReleaseTexture(m_textures[finalized.first - 1]);
+        auto& tex = m_textures[finalized.first - 1];
+        const auto [begin, end] =
+            m_textures_by_memory.equal_range(std::pair{tex.pool_id, tex.pool_offset});
+        const auto listed = std::find_if(
+            begin, end, [&](const auto& other) { return other.second == finalized.first; });
+        if (listed != end) {
+            m_textures_by_memory.erase(listed);
+        }
+        if (tex.gpu.use_count() == 1) {
+            ReleaseTexture(tex);
+        }
+        tex.gpu.reset();
+        m_live_textures[finalized.first - 1] = 0;
+        m_textures.Remove(finalized.first, tex.generation);
         return true;
     });
 }
 
 void DirectNvnRuntime::ReleaseTexture(TextureEntry& tex) {
-    for (auto& cached : tex.views) {
+    for (auto& cached : tex.gpu->views) {
         DeferredResource view{};
         view.retired_tick = m_global_submitted_tick;
         view.image_view = std::move(cached.view);
         m_deferred_destruction.push_back(std::move(view));
     }
-    tex.views.clear();
+    tex.gpu->views.clear();
     DeferredResource def{};
     def.retired_tick = m_global_submitted_tick;
-    def.image_view = std::move(tex.image_view);
-    def.image = std::move(tex.image);
+    def.image_view = std::move(tex.gpu->image_view);
+    def.image = std::move(tex.gpu->image);
     m_deferred_destruction.push_back(std::move(def));
-    tex.alive = false;
 }
 
 std::optional<DirectNvnRuntime::TextureInfo> DirectNvnRuntime::TextureGetInfo(
@@ -2438,7 +2522,7 @@ void DirectNvnRuntime::TextureWriteTexels(u64 texture_vaddr, const TextureViewPo
         .imageOffset = {region.xoffset, region.yoffset, is_3d ? static_cast<s32>(first_slice) : 0},
         .imageExtent = {rw, rh, is_3d ? slices : 1U},
     };
-    cmd.CopyBufferToImage(*staging, *tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+    cmd.CopyBufferToImage(*staging, *tex.gpu->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
     TransitionTextureLayout(cmd, tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     cmd.End();
 
@@ -2544,6 +2628,17 @@ bool DirectNvnRuntime::EventInitialize(u64 event_vaddr, const EventBuilderPod& b
     return WriteHeader(event_vaddr, Magic::Event, id, ev.generation, mem);
 }
 
+std::shared_ptr<const RecordedCommandList> DirectNvnRuntime::DropList(NvnCommandHandle handle) {
+    const auto it = m_recorded_lists.find(handle);
+    if (it == m_recorded_lists.end()) {
+        return nullptr;
+    }
+    auto list = std::move(it->second);
+    list->dropped = true;
+    m_recorded_lists.erase(it);
+    return list;
+}
+
 std::shared_ptr<const RecordedCommandList> DirectNvnRuntime::FindList(
     NvnCommandHandle handle) const {
     std::scoped_lock lock{m_lists_mutex};
@@ -2552,8 +2647,9 @@ std::shared_ptr<const RecordedCommandList> DirectNvnRuntime::FindList(
 }
 
 void DirectNvnRuntime::FinalizeCommandHandle(NvnCommandHandle handle) {
+    std::shared_ptr<const RecordedCommandList> dropped;
     std::scoped_lock lock{m_lists_mutex};
-    m_recorded_lists.erase(handle);
+    dropped = DropList(handle);
 }
 
 void DirectNvnRuntime::EventFinalize(u64 event_vaddr, GuestMemoryView& mem) {
@@ -2618,15 +2714,14 @@ bool DirectNvnRuntime::WaitsForCpu(std::span<const NvnCommandHandle> handles,
         return false;
     }
     std::unordered_map<u64, u32> values; // written by earlier commands of this submission
-    const auto scan = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> bool {
-        const auto list = FindList(handle);
-        if (!list || depth > 8) {
+    const auto scan = [&](const auto& self, const RecordedCommandList* list, u32 depth) -> bool {
+        if (list == nullptr || !list->has_events || list->dropped || depth > kMaxCallDepth) {
             return false;
         }
         for (const auto& token : list->tokens) {
             if (const auto* call = std::get_if<CmdCallCommands>(&token)) {
-                for (const NvnCommandHandle called : call->handles) {
-                    if (self(self, called, depth + 1)) {
+                for (const auto& called : call->lists) {
+                    if (self(self, called.get(), depth + 1)) {
                         return true;
                     }
                 }
@@ -2648,7 +2743,8 @@ bool DirectNvnRuntime::WaitsForCpu(std::span<const NvnCommandHandle> handles,
         }
         return false;
     };
-    return std::ranges::any_of(handles, [&](NvnCommandHandle h) { return scan(scan, h, 0); });
+    return std::ranges::any_of(
+        handles, [&](NvnCommandHandle h) { return scan(scan, FindList(h).get(), 0); });
 }
 
 bool DirectNvnRuntime::FrontWaitsForCpu(const GuestMemoryView& mem) {
@@ -2663,6 +2759,7 @@ void DirectNvnRuntime::AddWork(HeldWork work, bool force, GuestMemoryView& mem) 
     {
         std::scoped_lock lock{m_work_mutex};
         m_unfinished_presents += work.window_vaddr != 0;
+        m_queued_presents += work.window_vaddr != 0;
         m_held_work.push_back(std::move(work));
         m_work_changed.notify_all();
     }
@@ -2796,18 +2893,21 @@ void DirectNvnRuntime::TexturePoolFinalize(u64 pool_vaddr, GuestMemoryView& mem)
 void DirectNvnRuntime::TexturePoolRegisterTexture(u64 pool_vaddr, s32 slot_id, u64 texture_vaddr,
                                                   const GuestMemoryView& mem,
                                                   const TextureViewPod& view) {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(pool_vaddr, Magic::TexturePool, mem);
     if (!hdr || hdr->id > m_texture_pools.size() || slot_id < 0) {
         return;
     }
-    auto& tp = m_texture_pools[hdr->id - 1];
+    const auto& tp = m_texture_pools[hdr->id - 1];
     if (!tp.alive || tp.generation != hdr->generation ||
         static_cast<std::size_t>(slot_id) >= tp.slots.size()) {
         return;
     }
     if (auto tid = ResolveTextureId(texture_vaddr, mem)) {
-        tp.slots[static_cast<std::size_t>(slot_id)] = {*tid, m_textures[*tid - 1].generation, view};
+        std::scoped_lock lock{m_texture_changes_mutex};
+        m_new_slots.push_back({hdr->id,
+                               tp.generation,
+                               static_cast<std::size_t>(slot_id),
+                               {*tid, m_textures[*tid - 1].generation, view}});
     }
 }
 
@@ -3027,10 +3127,11 @@ void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 tex
         return;
     }
     const u32 tid = win.texture_ids[static_cast<std::size_t>(texture_index)];
-    if (tid == 0 || tid > m_textures.size() || !m_textures[tid - 1].alive) {
+    auto* const live = ReplayTexture(tid);
+    if (live == nullptr) {
         return;
     }
-    auto& tex = m_textures[tid - 1];
+    auto& tex = *live;
     if (m_present_callback) {
         auto cmd_alloc = AllocateCommandBuffer();
         vk::CommandBuffer cmd(cmd_alloc.get(), m_device.GetDispatchLoader());
@@ -3073,7 +3174,7 @@ void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 tex
 
         // The frontend copies the image on the same queue, so the GPU keeps the order without a CPU
         // wait. An empty submission after it tells when the copy is done with the image.
-        m_present_callback(*tex.image, *tex.image_view, tex.vk_format, tex.width, tex.height);
+        m_present_callback(*tex.gpu->image, *tex.gpu->image_view, tex.vk_format, tex.width, tex.height);
         auto copy_fence = m_device.GetLogical().CreateFence({
             .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
             .pNext = nullptr,
@@ -3091,7 +3192,9 @@ void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 tex
         win.slot_last_present[static_cast<std::size_t>(texture_index)] = {
             qhdr->id, qhdr->generation, present_tick};
         m_stats.direct_presents++;
-        ReleaseFinalizedTextures();
+        SCOPE_EXIT {
+            ReleaseFinalizedTextures(); // the frame dump below still reads the texture
+        };
         if (m_stats.direct_presents == 1 || m_stats.direct_presents == 10 ||
             (m_stats.direct_presents % 60) == 0) {
             LOG_INFO(Render_Vulkan,
@@ -3135,7 +3238,7 @@ void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 tex
                         .imageOffset = {0, 0, 0},
                         .imageExtent = {tex.width, tex.height, 1},
                     };
-                    dcmd.CopyImageToBuffer(*tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *rb,
+                    dcmd.CopyImageToBuffer(*tex.gpu->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *rb,
                                            region);
                     TransitionTextureLayout(dcmd, tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                     dcmd.End();
@@ -3249,7 +3352,7 @@ void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 tex
         .imageOffset = {0, 0, 0},
         .imageExtent = {tex.width, tex.height, 1},
     };
-    cmd.CopyImageToBuffer(*tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *readback, region);
+    cmd.CopyImageToBuffer(*tex.gpu->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, *readback, region);
     cmd.End();
 
     auto fence = m_device.GetLogical().CreateFence({
@@ -3723,7 +3826,7 @@ bool DirectNvnRuntime::TranslateProgram(ProgramEntry& prog, std::span<const Shad
 void DirectNvnRuntime::UploadPackagedTexture(vk::CommandBuffer& cmd, TextureEntry& tex,
                                              GuestMemoryView& mem,
                                              std::vector<vk::Buffer>& transient_buffers) {
-    const u32 guest_size = std::exchange(tex.packaged_size, 0U);
+    const u32 guest_size = std::exchange(tex.gpu->packaged_size, 0U);
     const FormatBlock block = GetFormatBlock(tex.format);
     const bool is_3d = tex.target == TextureTarget::Target3D;
     u32 astc_width = 0;
@@ -3819,7 +3922,8 @@ void DirectNvnRuntime::UploadPackagedTexture(vk::CommandBuffer& cmd, TextureEntr
     }
     staging.Flush();
     TransitionTextureLayout(cmd, tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    cmd.CopyBufferToImage(*staging, *tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
+    tex.gpu->gpu_written = false; // these are the CPU's texels
+    cmd.CopyBufferToImage(*staging, *tex.gpu->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copies);
     transient_buffers.push_back(std::move(staging));
     m_stats.direct_copies++;
 }
@@ -3861,8 +3965,8 @@ void DirectNvnRuntime::UploadLinearTexture(vk::CommandBuffer& cmd, TextureEntry&
     }
     staging.Flush();
     TransitionTextureLayout(cmd, tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    tex.gpu_written = false;
-    cmd.CopyBufferToImage(*staging, *tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    tex.gpu->gpu_written = false;
+    cmd.CopyBufferToImage(*staging, *tex.gpu->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VkBufferImageCopy{
                               .bufferOffset = 0,
                               .bufferRowLength = tex.stride / block.bytes * block.width,
@@ -3882,8 +3986,9 @@ bool DirectNvnRuntime::CommandBufferInitialize(u64 cmd_vaddr, u64 device_vaddr,
     if (device_vaddr != 0 && !ReadAndVerifyHeader(device_vaddr, Magic::Device, mem)) {
         return false;
     }
-    const u32 id = AllocateSlot(m_cmd_buffers, m_next_generation);
-    return WriteHeader(cmd_vaddr, Magic::CommandBuffer, id, m_cmd_buffers[id - 1].generation, mem);
+    const u32 generation = m_next_generation++;
+    const u32 id = m_cmd_buffers.Add({.generation = generation, .alive = true});
+    return id != 0 && WriteHeader(cmd_vaddr, Magic::CommandBuffer, id, generation, mem);
 }
 
 void DirectNvnRuntime::CommandBufferFinalize(u64 cmd_vaddr, GuestMemoryView& mem) {
@@ -3892,15 +3997,19 @@ void DirectNvnRuntime::CommandBufferFinalize(u64 cmd_vaddr, GuestMemoryView& mem
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::vector<std::shared_ptr<const RecordedCommandList>> dropped;
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (cb.alive && cb.generation == hdr->generation) {
-        std::scoped_lock lock{m_lists_mutex};
-        for (const NvnCommandHandle h : cb.owned_handles) {
-            m_recorded_lists.erase(h);
+        {
+            std::scoped_lock lists{m_lists_mutex};
+            for (const NvnCommandHandle h : cb.owned_handles) {
+                dropped.push_back(DropList(h));
+            }
         }
         cb.owned_handles.clear();
         cb.current_tokens.clear();
-        cb.alive = false;
         ClearHeader(cmd_vaddr, mem);
+        m_cmd_buffers.Remove(hdr->id, hdr->generation); // another thread may take it from here on
     }
 }
 
@@ -3911,6 +4020,7 @@ void DirectNvnRuntime::CommandBufferAddCommandMemory(u64 cmd_vaddr, u64 pool_vad
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (cb.alive && cb.generation == hdr->generation) {
         const auto phdr = ReadAndVerifyHeader(pool_vaddr, Magic::MemoryPool, mem);
         cb.command_pool_id = phdr ? phdr->id : 0;
@@ -3929,6 +4039,7 @@ void DirectNvnRuntime::CommandBufferAddControlMemory(u64 cmd_vaddr, u64, u64 siz
         return;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     if (cb.alive && cb.generation == hdr->generation) {
         cb.control_mem_size = size;
         cb.control_mem_used = 0;
@@ -3942,6 +4053,7 @@ bool DirectNvnRuntime::CommandBufferIsRecording(u64 cmd_vaddr,
         return false;
     }
     const auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::scoped_lock lock{m_recording[hdr->id % m_recording.size()]};
     return cb.alive && cb.generation == hdr->generation && cb.recording;
 }
 
@@ -3967,15 +4079,39 @@ NvnCommandHandle DirectNvnRuntime::CommandBufferEndRecording(u64 cmd_vaddr,
         return 0;
     }
     auto& cb = m_cmd_buffers[hdr->id - 1];
+    std::vector<std::shared_ptr<const RecordedCommandList>> dropped; // freed after the locks
+    std::scoped_lock recording{m_recording[hdr->id % m_recording.size()]};
     if (!cb.alive || cb.generation != hdr->generation || !cb.recording) {
         return 0;
     }
     cb.recording = false;
     const NvnCommandHandle handle = m_next_command_handle++;
-    auto list = std::make_shared<const RecordedCommandList>(std::move(cb.current_tokens));
-    std::scoped_lock lock{m_lists_mutex};
-    m_recorded_lists.emplace(handle, std::move(list));
+    auto list = std::make_shared<RecordedCommandList>(std::move(cb.current_tokens));
     cb.current_tokens.clear();
+    std::vector<CmdCallCommands*> calls;
+    for (auto& token : list->tokens) {
+        if (auto* call = std::get_if<CmdCallCommands>(&token)) {
+            call->lists.reserve(call->handles.size());
+            calls.push_back(call);
+        } else {
+            list->has_events |= std::holds_alternative<CmdWriteMemory>(token) ||
+                                std::holds_alternative<CmdWaitEvent>(token);
+        }
+    }
+    std::scoped_lock lock{m_lists_mutex};
+    for (auto* call : calls) {
+        for (const NvnCommandHandle called : call->handles) {
+            const auto it = m_recorded_lists.find(called);
+            const bool known =
+                it != m_recorded_lists.end() && it->second->call_depth < kMaxCallDepth;
+            const auto& found = call->lists.emplace_back(known ? it->second : nullptr);
+            if (found) {
+                list->has_events |= found->has_events;
+                list->call_depth = (std::max)(list->call_depth, found->call_depth + 1);
+            }
+        }
+    }
+    m_recorded_lists.emplace(handle, std::move(list));
     if (cb.command_pool_id == 0 || cb.command_mem_size == 0) {
         cb.owned_handles.push_back(handle);
         return handle;
@@ -3995,7 +4131,7 @@ NvnCommandHandle DirectNvnRuntime::CommandBufferEndRecording(u64 cmd_vaddr,
     for (; it != m_list_memory.end() && it->first.first == cb.command_pool_id &&
          it->first.second < end;) {
         if (it->second.end > start && it->second.chunk_serial != cb.command_chunk_serial) {
-            m_recorded_lists.erase(it->second.handle);
+            dropped.push_back(DropList(it->second.handle));
             it = m_list_memory.erase(it);
         } else {
             ++it;
@@ -4101,20 +4237,20 @@ void DirectNvnRuntime::RecordUnsupportedCall(std::string_view name) {
 void DirectNvnRuntime::TransitionTextureLayout(vk::CommandBuffer cmdbuf, TextureEntry& tex,
                                                VkImageLayout new_layout) {
     EnsureImage(tex);
-    if (tex.current_layout == new_layout) {
-        return;
-    }
-    tex.gpu_written |= new_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+    tex.gpu->gpu_written |= new_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
                        new_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    if (tex.gpu_written && !tex.packaged_block_height_log2) {
-        tex.packaged_size = 0;
+    if (tex.gpu->gpu_written && !tex.packaged_block_height_log2) {
+        tex.gpu->packaged_size = 0;
+    }
+    if (tex.gpu->current_layout == new_layout) {
+        return;
     }
     VkAccessFlags src_access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     VkAccessFlags dst_access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 
-    if (tex.current_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+    if (tex.gpu->current_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
         src_access = 0;
         src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     }
@@ -4124,11 +4260,11 @@ void DirectNvnRuntime::TransitionTextureLayout(vk::CommandBuffer cmdbuf, Texture
         .pNext = nullptr,
         .srcAccessMask = src_access,
         .dstAccessMask = dst_access,
-        .oldLayout = tex.current_layout,
+        .oldLayout = tex.gpu->current_layout,
         .newLayout = new_layout,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = *tex.image,
+        .image = *tex.gpu->image,
         .subresourceRange =
             {
                 .aspectMask = tex.aspect,
@@ -4139,7 +4275,7 @@ void DirectNvnRuntime::TransitionTextureLayout(vk::CommandBuffer cmdbuf, Texture
             },
     };
     cmdbuf.PipelineBarrier(src_stage, dst_stage, 0, barrier);
-    tex.current_layout = new_layout;
+    tex.gpu->current_layout = new_layout;
 }
 
 VkRenderPass DirectNvnRuntime::GetOrCreateRenderPass(const RenderPassKey& key) {
@@ -4225,10 +4361,15 @@ VkPipeline DirectNvnRuntime::GetOrCreateGraphicsPipeline(const PipelineKey& key,
                                                          VkRenderPass render_pass,
                                                          VkPipelineLayout layout) {
     auto& pipelines = m_pipelines[{key.vs_hash, key.fs_hash}];
-    for (const auto& [k, pipe] : pipelines) {
-        if (k == key) {
+    for (std::size_t i = 0; i < pipelines.size(); ++i) {
+        if (pipelines[i].first == key) {
             m_stats.pipeline_cache_hits++;
-            return *pipe;
+            const VkPipeline pipe = *pipelines[i].second;
+            // Pipelines in use move to the front, where the next draw finds them sooner.
+            if (i != 0) {
+                std::swap(pipelines[i], pipelines[i / 2]);
+            }
+            return pipe;
         }
     }
 
@@ -4494,6 +4635,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     if (!queue.alive || queue.generation != qhdr->generation) {
         return;
     }
+    ApplyTextureChanges();
     for (auto& other : m_queues) {
         if (other.alive) {
             PollQueueCompletions(other);
@@ -4626,6 +4768,29 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                 .add(boost::icl::interval<u64>::right_open(begin, begin + size));
         }
     };
+    // Buffers this submission has resolved and synced: later draws use many of them again.
+    struct SyncedBuffer {
+        NvnBufferAddress address = 0;
+        u64 size = 0;
+        u64 synced = 0;
+        ResolvedBuffer buffer{};
+    };
+    constexpr std::size_t kSyncedBuffers = 1024;
+    std::vector<SyncedBuffer> synced_buffers(kSyncedBuffers);
+    const auto resolve_synced = [&](NvnBufferAddress address, u64 size,
+                                    u64 synced) -> std::optional<ResolvedBuffer> {
+        auto& entry = synced_buffers[(address >> 4 ^ address >> 14) % kSyncedBuffers];
+        if (address != 0 && entry.address == address && entry.size == size &&
+            entry.synced == synced) {
+            return entry.buffer;
+        }
+        const auto resolved = ResolveGpuAddress(address, size, mem);
+        if (resolved) {
+            sync_guest_buffer(*resolved, synced);
+            entry = {address, size, synced, *resolved};
+        }
+        return resolved;
+    };
     VkViewport viewport{0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, {64, 64}};
     CmdBindVertexAttribState vertex_attribs{};
@@ -4657,6 +4822,15 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     DepthStencilStatePod depth_stencil_state{};
     PolygonStatePod polygon_state{};
 
+    // What the command buffer has bound for graphics, to skip binds that change nothing.
+    struct GraphicsBinds {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        std::optional<VkViewport> viewport;
+        std::optional<VkRect2D> scissor;
+        std::optional<std::array<f32, 4>> blend;
+        std::array<std::pair<VkBuffer, VkDeviceSize>, kMaxVertexStreams> vertex{};
+    } binds;
+
     bool in_render_pass = false;
     VkRenderPass active_rp = VK_NULL_HANDLE;
     RenderPassKey active_rp_key{};
@@ -4683,10 +4857,11 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         fb_width = 0;
         fb_height = 0;
         const auto attach = [&](u32 id, const TextureViewPod& pod, VkImageLayout layout) {
-            if (id == 0 || id > m_textures.size() || !m_textures[id - 1].alive) {
+            auto* const live = ReplayTexture(id);
+            if (live == nullptr) {
                 return VK_FORMAT_UNDEFINED;
             }
-            auto& tex = m_textures[id - 1];
+            auto& tex = *live;
             const auto wanted = static_cast<Format>(pod.format);
             const FormatBlock block = GetFormatBlock(tex.format);
             const bool reformat =
@@ -4766,11 +4941,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         return rb.nvn_slot < slots.size() ? &slots[rb.nvn_slot] : nullptr;
     };
     const auto live_texture = [&](const BoundTexture* bound) -> TextureEntry* {
-        if (bound == nullptr || bound->first == 0 || bound->first > m_textures.size() ||
-            !m_textures[bound->first - 1].alive) {
-            return nullptr;
-        }
-        return &m_textures[bound->first - 1];
+        return bound != nullptr ? ReplayTexture(bound->first) : nullptr;
     };
     // Texture and image ids index the same descriptor pool.
     const auto pool_texture = [&](u32 slot) -> BoundTexture {
@@ -4782,8 +4953,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             return {};
         }
         const auto& entry = pool.slots[slot];
-        if (entry.texture_id == 0 || entry.texture_id > m_textures.size() ||
-            m_textures[entry.texture_id - 1].generation != entry.generation) {
+        if (ReplayTexture(entry.texture_id) == nullptr ||
+            m_live_textures[entry.texture_id - 1] != entry.generation) {
             return {};
         }
         return {entry.texture_id, 0, entry.view};
@@ -4850,12 +5021,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                       : std::pair<NvnBufferAddress, u64>{};
     };
     // The textures of a binding: one, or a table the shader indexes.
+    using BoundTextures = boost::container::small_vector<BoundTexture, 4>;
     const auto textures_of = [&](const ProgramEntry& prog,
-                                 const ReflectedBinding& rb) -> std::vector<BoundTexture> {
+                                 const ReflectedBinding& rb) -> BoundTextures {
         if (rb.handle_program.empty()) {
             const bool image = rb.kind == ReflectedBindingKind::StorageImage;
             const auto* bound = slot_of(image ? bound_images : bound_textures, rb);
-            return {bound != nullptr ? *bound : BoundTexture{}};
+            return BoundTextures(1, bound != nullptr ? *bound : BoundTexture{});
         }
         const auto read_cbuf = [&](u32 index, u32 offset) -> u32 {
             // The program aligns its table's address the way the shader does, from c[0]'s records.
@@ -4902,7 +5074,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             }
             return 0;
         };
-        std::vector<BoundTexture> textures(rb.descriptor_count);
+        BoundTextures textures(rb.descriptor_count);
         for (u32 element = 0; element < rb.descriptor_count; ++element) {
             textures[element] = packed_texture(
                 Shader::EvaluateHandleProgram(rb.handle_program, read_cbuf, read_storage, element)
@@ -4912,36 +5084,43 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     };
     // Puts every texture the program reads into the layout its descriptor needs. Layout changes
     // cannot happen inside a render pass, so this runs before ensure_render_pass.
+    // Keeps them for write_descriptors: per binding, what textures_of found.
+    std::vector<BoundTextures> prepared_textures;
     const auto prepare_textures = [&](const ProgramEntry& prog) {
+        if (prepared_textures.size() < prog.reflected_bindings.size()) {
+            prepared_textures.resize(prog.reflected_bindings.size());
+        }
         if (!prog.reflected_dsl || prog.reflected_bindings.empty()) {
             if (auto* tex = live_texture(&bound_tex_sampler);
-                tex != nullptr && tex->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                tex != nullptr && tex->gpu->current_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 end_render_pass();
                 TransitionTextureLayout(cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
         }
-        for (const auto& rb : prog.reflected_bindings) {
+        for (std::size_t bi = 0; bi < prog.reflected_bindings.size(); ++bi) {
+            const auto& rb = prog.reflected_bindings[bi];
             const bool image = rb.kind == ReflectedBindingKind::StorageImage;
             if (!image && rb.kind != ReflectedBindingKind::CombinedImageSampler) {
                 continue;
             }
             const VkImageLayout layout =
                 image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            for (const BoundTexture& bound : textures_of(prog, rb)) {
+            prepared_textures[bi] = textures_of(prog, rb);
+            for (const BoundTexture& bound : prepared_textures[bi]) {
                 auto* tex = live_texture(&bound);
-                if (tex != nullptr && tex->packaged_size != 0) {
+                if (tex != nullptr && tex->gpu->packaged_size != 0) {
                     end_render_pass();
                     UploadPackagedTexture(cmd, *tex, mem, batch_transient_buffers);
                 }
                 // shortcut: copied on every submission that samples it, as the CPU can write it without
                 // telling. Upgrade to flushed ranges when a game samples large linear textures.
-                if (tex != nullptr && tex->stride != 0 && !tex->gpu_written &&
-                    tex->linear_upload_tick != submission_tick) {
+                if (tex != nullptr && tex->stride != 0 && !tex->gpu->gpu_written &&
+                    tex->gpu->linear_upload_tick != submission_tick) {
                     end_render_pass();
-                    tex->linear_upload_tick = submission_tick;
+                    tex->gpu->linear_upload_tick = submission_tick;
                     UploadLinearTexture(cmd, *tex, mem, batch_transient_buffers);
                 }
-                if (tex != nullptr && tex->current_layout != layout) {
+                if (tex != nullptr && tex->gpu->current_layout != layout) {
                     end_render_pass();
                     TransitionTextureLayout(cmd, *tex, layout);
                 }
@@ -5031,11 +5210,17 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         }
         return write_driver_block(data);
     };
+    // Kept between draws for their memory.
+    std::vector<VkDescriptorBufferInfo> buf_infos;
+    std::vector<boost::container::small_vector<VkDescriptorImageInfo, 4>> img_infos;
+    std::vector<VkWriteDescriptorSet> writes;
+    // The program's textures come from the prepare_textures call before it.
     const auto write_descriptors = [&](const ProgramEntry& prog, VkDescriptorSet dset) -> bool {
-        std::vector<VkDescriptorBufferInfo> buf_infos(prog.reflected_bindings.size());
-        std::vector<std::vector<VkDescriptorImageInfo>> img_infos(prog.reflected_bindings.size());
-        std::vector<VkWriteDescriptorSet> writes;
-        writes.reserve(prog.reflected_bindings.size());
+        writes.clear();
+        if (buf_infos.size() < prog.reflected_bindings.size()) {
+            buf_infos.resize(prog.reflected_bindings.size());
+            img_infos.resize(prog.reflected_bindings.size());
+        }
         for (std::size_t bi = 0; bi < prog.reflected_bindings.size(); ++bi) {
             const auto& rb = prog.reflected_bindings[bi];
             if (std::ranges::any_of(writes, [&rb](const VkWriteDescriptorSet& write) {
@@ -5065,13 +5250,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                         : get_driver_constants();
                 } else if (const auto [address, size] = binding_memory(rb);
                            address != 0 && size > 0) {
-                    if (auto res = ResolveGpuAddress(address, size, mem)) {
+                    // shortcut: only 4 MiB behind a bare pointer are copied from uncached guest
+                    // memory; copy what changed when a shader reads further there.
+                    const bool sized = rb.source != BindingSource::UniformPointer &&
+                                       rb.indirect_offset == ~0U;
+                    if (auto res = resolve_synced(address, size,
+                                                  sized ? size : std::min<u64>(size, 4ULL << 20))) {
                         m_pools[res->pool_id - 1].gpu_changed |= rb.is_written;
-                        // shortcut: only 4 MiB behind a bare pointer are copied from uncached guest
-                        // memory; copy what changed when a shader reads further there.
-                        const bool sized = rb.source != BindingSource::UniformPointer &&
-                                           rb.indirect_offset == ~0U;
-                        sync_guest_buffer(*res, sized ? size : std::min<u64>(size, 4ULL << 20));
                         // The shader adds the low address bits itself.
                         const u64 low =
                             ssbo ? res->offset % m_device.GetStorageBufferAlignment() : 0;
@@ -5094,11 +5279,12 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                     RecordUnsupportedCall("storage image without a usable binding");
                     return false;
                 }
-                img_infos[bi] = {{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL}};
+                img_infos[bi].assign(1, {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
                 write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 write.pImageInfo = img_infos[bi].data();
             } else {
-                for (const BoundTexture& bound : textures_of(prog, rb)) {
+                img_infos[bi].clear();
+                for (const BoundTexture& bound : prepared_textures[bi]) {
                     auto& image_info = img_infos[bi].emplace_back(
                         VkDescriptorImageInfo{*m_dummy_sampler,
                                               m_device.HasNullDescriptor() ? VK_NULL_HANDLE
@@ -5361,7 +5547,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                      pkey.depth_stencil.depth_func, pkey.color.blend_enable_mask,
                      pkey.channel_mask.mask, vf[0], vf[1], vf[2], rb_s);
         }
-        cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        if (std::exchange(binds.pipeline, pipe) != pipe) {
+            cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        }
         // With an upper left origin clip space y = +1 is the first row, as in Vulkan with a negative
         // height; this also keeps the guest's winding.
         VkViewport vk_viewport = viewport;
@@ -5369,17 +5557,29 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             vk_viewport.y += vk_viewport.height;
             vk_viewport.height = -vk_viewport.height;
         }
-        cmd.SetViewport(0, vk_viewport);
-        cmd.SetScissor(0, scissor);
-        cmd.SetBlendConstants(blend_color.data());
+        if (!binds.viewport ||
+            std::memcmp(&*binds.viewport, &vk_viewport, sizeof(vk_viewport)) != 0) {
+            binds.viewport = vk_viewport;
+            cmd.SetViewport(0, vk_viewport);
+        }
+        if (!binds.scissor || std::memcmp(&*binds.scissor, &scissor, sizeof(scissor)) != 0) {
+            binds.scissor = scissor;
+            cmd.SetScissor(0, scissor);
+        }
+        if (binds.blend != blend_color) {
+            binds.blend = blend_color;
+            cmd.SetBlendConstants(blend_color.data());
+        }
 
         // Bind vertex buffers via interval table.
         for (u32 i = 0; i < vertex_streams.count; ++i) {
             if (vertex_buffers[i].first != 0) {
-                if (auto resolved =
-                        ResolveGpuAddress(vertex_buffers[i].first, vertex_buffers[i].second, mem)) {
-                    sync_guest_buffer(*resolved, vertex_buffers[i].second);
-                    cmd.BindVertexBuffer(i, resolved->vk_buffer, resolved->offset);
+                if (auto resolved = resolve_synced(vertex_buffers[i].first, vertex_buffers[i].second,
+                                                   vertex_buffers[i].second)) {
+                    const std::pair binding{resolved->vk_buffer, resolved->offset};
+                    if (std::exchange(binds.vertex[i], binding) != binding) {
+                        cmd.BindVertexBuffer(i, resolved->vk_buffer, resolved->offset);
+                    }
                 }
             }
         }
@@ -5405,9 +5605,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
 
         VkDescriptorImageInfo img_info{
             *m_dummy_sampler, *m_dummy_image_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        if (bound_tex_sampler.first != 0 && bound_tex_sampler.first <= m_textures.size() &&
-            m_textures[bound_tex_sampler.first - 1].alive) {
-            auto& stex = m_textures[bound_tex_sampler.first - 1];
+        if (auto* const live = ReplayTexture(bound_tex_sampler.first)) {
+            auto& stex = *live;
             img_info.imageView = GetTextureView(stex, {}, ViewUse::Sampled);
             img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             if (bound_tex_sampler.second != 0 && bound_tex_sampler.second <= m_samplers.size() &&
@@ -5479,10 +5678,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             });
     };
     const std::size_t count = handles.size();
-    const auto execute = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> void {
-        constexpr u32 kMaxCallDepth = 8;
-        const auto list = FindList(handle);
-        if (!list || depth > kMaxCallDepth) {
+    const auto execute = [&](const auto& self, const RecordedCommandList* list,
+                             u32 depth) -> void {
+        if (list == nullptr || list->dropped || depth > kMaxCallDepth) {
             RecordUnsupportedCall("submit of an unknown command list");
             return;
         }
@@ -5491,8 +5689,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                 [&](const auto& t) {
                     using T = std::decay_t<decltype(t)>;
                     if constexpr (std::is_same_v<T, CmdCallCommands>) {
-                        for (const NvnCommandHandle called : t.handles) {
-                            self(self, called, depth + 1);
+                        for (const auto& called : t.lists) {
+                            self(self, called.get(), depth + 1);
                         }
                     } else if constexpr (std::is_same_v<T, CmdBindImage>) {
                         const std::size_t st = static_cast<std::size_t>(t.stage);
@@ -5525,7 +5723,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             std::memcpy(value.float32, t.color.data(), sizeof(t.color));
                             TransitionTextureLayout(cmd, *tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                             cmd.ClearColorImage(
-                                *tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, value,
+                                *tex->gpu->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, value,
                                 VkImageSubresourceRange{
                                     .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                                     .baseMipLevel =
@@ -5546,7 +5744,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             t.region.yoffset < 0) {
                             RecordUnsupportedCall("nvnCommandBufferCopyTextureToBuffer(args)");
                         } else {
-                            if (tex->packaged_size != 0) {
+                            if (tex->gpu->packaged_size != 0) {
                                 UploadPackagedTexture(cmd, *tex, mem, batch_transient_buffers);
                             }
                             const u32 level =
@@ -5573,7 +5771,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                 TransitionTextureLayout(cmd, *tex,
                                                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                                 cmd.CopyImageToBuffer(
-                                    *tex->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                    *tex->gpu->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                     dst->vk_buffer,
                                     VkBufferImageCopy{
                                         .bufferOffset = dst->offset,
@@ -5631,13 +5829,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         render_targets = t;
                         end_render_pass();
                         if (m_stats.direct_draws - part_begin >= kDrawsPerPart) {
-                            // Every draw binds all its state, so a new command buffer needs none.
                             submit(VK_NULL_HANDLE);
                             m_stats.direct_submits++;
                             started_parts.push_back(std::move(cmd_alloc));
                             cmd_alloc = AllocateCommandBuffer();
                             cmd = vk::CommandBuffer(cmd_alloc.get(), m_device.GetDispatchLoader());
                             begin();
+                            binds = {};
                             part_begin = m_stats.direct_draws;
                         }
                         num_color_rts = std::min(t.num_colors, kMaxMrtAttachments);
@@ -5673,9 +5871,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             if (t.depth_mask) {
                                 clear_aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
                             }
-                            if (t.stencil_mask != 0 &&
-                                (m_textures[depth_tex_id - 1].aspect &
-                                 VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                            const auto* const depth = ReplayTexture(depth_tex_id);
+                            if (t.stencil_mask != 0 && depth != nullptr &&
+                                (depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                                 clear_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
                             }
                             if (clear_aspect != 0) {
@@ -5890,11 +6088,9 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                                             sizeof(VkDrawIndexedIndirectCommand));
                                     m_stats.direct_draws++;
                                 }
-                            } else if (auto resolved = ResolveGpuAddress(
-                                           t.index_buffer,
-                                           static_cast<u64>(t.count) * elem_size, mem)) {
-                                sync_guest_buffer(*resolved,
-                                                  static_cast<u64>(t.count) * elem_size);
+                            } else if (auto resolved = resolve_synced(
+                                           t.index_buffer, static_cast<u64>(t.count) * elem_size,
+                                           static_cast<u64>(t.count) * elem_size)) {
                                 cmd.BindIndexBuffer(resolved->vk_buffer, resolved->offset, vk_idx);
                                 cmd.DrawIndexed(static_cast<u32>(t.count),
                                                 static_cast<u32>(t.instance_count), 0,
@@ -6006,7 +6202,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                             is_3d ? static_cast<s32>(first_slice) : 0},
                             .imageExtent = {w, h, is_3d ? slices : 1U},
                         };
-                        cmd.CopyBufferToImage(src_buffer, *dst->image,
+                        cmd.CopyBufferToImage(src_buffer, *dst->gpu->image,
                                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
                         TransitionTextureLayout(cmd, *dst,
                                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -6023,11 +6219,12 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             m_stats.direct_copies++;
                         }
                     } else if constexpr (std::is_same_v<T, CmdCopyTextureToTexture>) {
-                        if (t.src_texture_id != 0 && t.src_texture_id <= m_textures.size() &&
-                            t.dst_texture_id != 0 && t.dst_texture_id <= m_textures.size()) {
-                            auto& src = m_textures[t.src_texture_id - 1];
-                            auto& dst = m_textures[t.dst_texture_id - 1];
-                            if (src.alive && dst.alive && t.src_mip < src.levels &&
+                        auto* const live_src = ReplayTexture(t.src_texture_id);
+                        auto* const live_dst = ReplayTexture(t.dst_texture_id);
+                        if (live_src != nullptr && live_dst != nullptr) {
+                            auto& src = *live_src;
+                            auto& dst = *live_dst;
+                            if (t.src_mip < src.levels &&
                                 t.dst_mip < dst.levels && t.src_layer < src.layers &&
                                 t.dst_layer < dst.layers && t.src_region.width > 0 &&
                                 t.src_region.height > 0 && t.dst_region.width > 0 &&
@@ -6058,14 +6255,27 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                         return;
                                     }
                                     end_render_pass();
-                                    if (src.packaged_size != 0) {
+                                    if (src.gpu->packaged_size != 0) {
                                         UploadPackagedTexture(cmd, src, mem,
                                                               batch_transient_buffers);
                                     }
-                                    TransitionTextureLayout(cmd, src,
-                                                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                                    TransitionTextureLayout(cmd, dst,
-                                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                                    const bool one_image = src.gpu == dst.gpu;
+                                    if (one_image && t.src_mip == t.dst_mip &&
+                                        t.src_layer == t.dst_layer && sx == dx && sy == dy &&
+                                        same_size) {
+                                        return; // the texels are there already
+                                    }
+                                    const VkImageLayout src_layout =
+                                        one_image ? VK_IMAGE_LAYOUT_GENERAL
+                                                  : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                                    const VkImageLayout dst_layout =
+                                        one_image ? VK_IMAGE_LAYOUT_GENERAL
+                                                  : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                                    if (one_image) {
+                                        full_barrier(); // the layout may stay the same
+                                    }
+                                    TransitionTextureLayout(cmd, src, src_layout);
+                                    TransitionTextureLayout(cmd, dst, dst_layout);
                                     const VkImageAspectFlags src_asp =
                                         (src.aspect & VK_IMAGE_ASPECT_DEPTH_BIT)
                                             ? VK_IMAGE_ASPECT_DEPTH_BIT
@@ -6085,10 +6295,10 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                                           t.dst_region.yoffset, 0},
                                             .extent = {sw, sh, 1},
                                         };
-                                        cmd.CopyImage(*src.image,
-                                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                                      *dst.image,
-                                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+                                        cmd.CopyImage(*src.gpu->image,
+                                                      src_layout,
+                                                      *dst.gpu->image,
+                                                      dst_layout, copy);
                                     } else if (src_asp == VK_IMAGE_ASPECT_COLOR_BIT &&
                                                dst_asp == VK_IMAGE_ASPECT_COLOR_BIT) {
                                         const VkImageBlit blit{
@@ -6111,11 +6321,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                                                 t.dst_region.height,
                                                             1}},
                                         };
-                                        cmd.BlitImage(*src.image,
-                                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                                      *dst.image,
-                                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit,
+                                        cmd.BlitImage(*src.gpu->image,
+                                                      src_layout,
+                                                      *dst.gpu->image,
+                                                      dst_layout, blit,
                                                       VK_FILTER_LINEAR);
+                                    }
+                                    if (one_image) {
+                                        full_barrier();
                                     }
                                     m_stats.direct_copies++;
                                 }
@@ -6238,7 +6451,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         }
     };
     for (std::size_t h_idx = 0; h_idx < count; ++h_idx) {
-        execute(execute, handles[h_idx], 0);
+        execute(execute, FindList(handles[h_idx]).get(), 0);
     }
 
     end_render_pass();

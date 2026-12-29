@@ -377,6 +377,20 @@ struct GuestSession {
     }
 };
 
+/// Registers without a JIT, so each thread calls the dispatcher as a guest core does.
+struct Registers final : GuestRegisters {
+    std::array<u64, 32> x{};
+    u64 GetX(int index) const override { return x[static_cast<std::size_t>(index)]; }
+    void SetX(int index, u64 value) override { x[static_cast<std::size_t>(index)] = value; }
+    u64 GetSP() const override { return 0; }
+    u64 GetPC() const override { return 0; }
+    void SetPC(u64) override {}
+    f32 GetF32(int) const override { return 0; }
+    void SetF32(int, f32) override {}
+    f64 GetF64(int) const override { return 0; }
+    void SetF64(int, f64) override {}
+};
+
 } // namespace
 
 TEST_CASE("Direct NVN mesh sizes from the control section", "[direct_nvn][layout]") {
@@ -852,6 +866,249 @@ TEST_CASE("Direct NVN gives a texture made again at the same place its old conte
     REQUIRE(read_texel() != 0xFF00FF00U);
 }
 
+TEST_CASE("Direct NVN makes textures while earlier work is held", "[direct_nvn][targets][threads]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN held texture test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+    constexpr u64 kEventBuilder = 0x2100'0700ULL;
+    constexpr u64 kEvent = 0x2100'0800ULL;
+    constexpr u64 kBuilder = 0x2100'0D00ULL;
+    constexpr u64 kTexture = 0x2100'0E00ULL;
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    constexpr u64 kRegion = 0x2400'0400ULL;
+    constexpr u64 kTargets = 0x2400'0480ULL;
+    constexpr u64 kColor = 0x2400'0550ULL;
+    s.mem.Write(kCmd, std::array<u64, 2>{});
+    s.mem.Write(kTargets, kTexture);
+    s.mem.Write(kRegion, CopyRegion{0, 0, 0, 4, 4, 1});
+    const std::vector<u8> zero(0x1000);
+    s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), zero.size());
+    if (GENERATE(false, true)) {
+        s.StartReplayThread();
+    }
+    s.Call("nvnEventBuilderSetDefaults", kEventBuilder);
+    s.Call("nvnEventBuilderSetStorage", kEventBuilder, GuestSession::kPool, 0x200);
+    REQUIRE(s.Call("nvnEventInitialize", kEvent, kEventBuilder) == NVN_TRUE);
+
+    const auto init = [&s](u32 height) {
+        s.Call("nvnTextureBuilderSetDefaults", kBuilder);
+        s.Call("nvnTextureBuilderSetDevice", kBuilder, GuestSession::kDevice);
+        s.Call("nvnTextureBuilderSetFormat", kBuilder, static_cast<u32>(Format::RGBA8));
+        s.Call("nvnTextureBuilderSetSize2D", kBuilder, 4, height);
+        s.Call("nvnTextureBuilderSetStorage", kBuilder, GuestSession::kPool, 0x800);
+        REQUIRE(s.Call("nvnTextureInitialize", kTexture, kBuilder) == NVN_TRUE);
+    };
+    const auto submit = [&s](bool wait, const auto& record) {
+        s.BeginCommands(kCmd);
+        if (wait) {
+            s.Call("nvnCommandBufferWaitEvent", kCmd, kEvent, 0, 1);
+        }
+        record();
+        REQUIRE(s.mem.Write(GuestSession::kHandles, s.EndCommands(kCmd)));
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+    };
+    const auto clear = [&s](const std::array<f32, 4>& color) {
+        s.mem.Write(kColor, color);
+        s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kTargets, 0, 0, 0);
+        s.Call("nvnCommandBufferClearColor", kCmd, 0, kColor, 0xF);
+    };
+    const auto copy = [&] {
+        s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kTexture, 0, kRegion, pool_gpu + 0x400);
+    };
+    const auto result = [&s] {
+        s.Call("nvnEventSignal", kEvent, 0, 1);
+        s.Call("nvnQueueFinish", GuestSession::kQueue);
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x400, 0x40);
+        u32 value = 0;
+        REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x400, value));
+        return value;
+    };
+
+    // The draw into the old object has not run when the game makes the texture again.
+    init(4);
+    s.Call("nvnEventSignal", kEvent, 0, 0);
+    submit(true, [&] { clear({0.0f, 1.0f, 0.0f, 1.0f}); });
+    s.Call("nvnTextureFinalize", kTexture);
+    init(4);
+    submit(false, copy);
+    REQUIRE(result() == 0xFF00FF00U);
+
+    // Work that waits keeps its texture when the game makes another one there.
+    s.Call("nvnEventSignal", kEvent, 0, 0);
+    submit(true, copy);
+    s.Call("nvnTextureFinalize", kTexture);
+    init(8);
+    submit(false, [&] { clear({1.0f, 0.0f, 0.0f, 1.0f}); });
+    REQUIRE(result() == 0xFF00FF00U);
+
+    // Without GPU writes, a texture made again has the texels the CPU loaded since.
+    for (const u32 texel : {0x11111111U, 0x22222222U}) {
+        s.Call("nvnTextureFinalize", kTexture);
+        s.mem.Write(GuestSession::kPoolStorage + 0x800, texel);
+        s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0x800, 4);
+        init(16);
+        submit(false, copy);
+        REQUIRE(result() == texel);
+    }
+
+    // Two textures made alike in the same memory hold the same, whichever one the GPU wrote.
+    constexpr u64 kTwin = 0x2100'1700ULL;
+    const std::array<f32, 4> green{0.0f, 1.0f, 0.0f, 1.0f};
+    const std::array<f32, 4> blue{0.0f, 0.0f, 1.0f, 1.0f};
+    init(32);
+    s.Call("nvnTextureInitialize", kTwin, kBuilder);
+    s.mem.Write(kTargets, kTwin);
+    submit(false, [&] { clear(green); });
+    submit(false, copy);
+    REQUIRE(result() == 0xFF00FF00U);
+
+    // Also when both go while a list that draws and one that reads still wait.
+    s.Call("nvnEventSignal", kEvent, 0, 0);
+    submit(true, [&] { clear(blue); });
+    submit(false, copy);
+    s.Call("nvnTextureFinalize", kTexture);
+    s.Call("nvnTextureFinalize", kTwin);
+    init(32);
+    REQUIRE(result() == 0xFFFF0000U);
+    submit(false, copy);
+    REQUIRE(result() == 0xFFFF0000U);
+
+    // Copies between the two.
+    s.Call("nvnTextureInitialize", kTwin, kBuilder);
+    submit(false, [&] {
+        clear(green);
+        const CopyRegion from{0, 0, 0, 4, 4, 1};
+        const CopyRegion to{0, 8, 0, 4, 4, 1};
+        s.mem.Write(kRegion + 0x20, from);
+        s.mem.Write(kRegion + 0x40, to);
+        // Onto itself, then to another place in the same image.
+        s.Call("nvnCommandBufferCopyTextureToTexture", kCmd, kTwin, 0, kRegion + 0x20, kTexture, 0,
+               kRegion + 0x20, 0);
+        s.Call("nvnCommandBufferCopyTextureToTexture", kCmd, kTwin, 0, kRegion + 0x20, kTexture, 0,
+               kRegion + 0x40, 0);
+    });
+    submit(false, copy);
+    REQUIRE(result() == 0xFF00FF00U);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 0);
+}
+
+TEST_CASE("Direct NVN makes textures on several threads during a replay",
+          "[direct_nvn][targets][threads]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN texture threads test: no headless Vulkan device available");
+        return;
+    }
+    constexpr u32 kThreads = 4;
+    constexpr u32 kRounds = 60;
+    constexpr u64 kPageSize = SyntheticGuestMemory::kPageSize;
+    constexpr u64 kArea = 0x5000'0000ULL; // one page per thread, then the main thread's
+    constexpr u64 kMain = kArea + kThreads * kPageSize;
+    constexpr u64 kPoolBytes = 0x10000;
+    constexpr u64 kResults = 0x8000;
+    constexpr u64 kDescriptors = 0x9000;
+    GuestSession s{vk};
+    const std::vector<u8> zero(kPoolBytes);
+    s.mem.WriteBytes(kArea, zero.data(), kPageSize * (kThreads + 1));
+    s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), zero.size());
+    const u64 gpu = s.InitPool(kPoolBytes);
+    s.InitTexture2D(kMain, Format::RGBA8, 32, 16);
+    s.mem.Write(kMain + 0x800, kMain);
+    s.Call("nvnWindowBuilderSetDefaults", kMain + 0x400);
+    s.Call("nvnWindowBuilderSetDevice", kMain + 0x400, GuestSession::kDevice);
+    s.Call("nvnWindowBuilderSetTextures", kMain + 0x400, 1, kMain + 0x800);
+    REQUIRE(s.Call("nvnWindowInitialize", kMain + 0x600, kMain + 0x400) == NVN_TRUE);
+    REQUIRE(s.Call("nvnTexturePoolInitialize", kMain + 0x700, GuestSession::kPool, kDescriptors,
+                   512) == NVN_TRUE);
+    std::mutex queue_mutex;
+    s.runtime.SetQueueSubmitMutex(&queue_mutex);
+    s.runtime.SetPresentCallback([](VkImage, VkImageView, VkFormat, u32, u32) {});
+    s.StartReplayThread();
+
+    TrampolineTable table{0x1300'0000ULL};
+    GuestAbiDispatcher dispatcher{table};
+    const auto call = [&](ProcId id, u64 x0, u64 x1 = 0, u64 x2 = 0, u64 x3 = 0, u64 x4 = 0) {
+        Registers regs;
+        regs.x[0] = x0;
+        regs.x[1] = x1;
+        regs.x[2] = x2;
+        regs.x[3] = x3;
+        regs.x[4] = x4;
+        dispatcher.DispatchProc(id, regs, s.mem, s.runtime);
+        return regs.x[0];
+    };
+    std::array<std::array<std::atomic<u64>, kRounds>, kThreads> handles{};
+    std::array<std::atomic<u32>, kThreads> submitted{};
+    std::atomic<u32> wrong = 0; // Catch2 checks are not safe on several threads
+    std::vector<std::thread> threads;
+    for (u32 t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            const u64 page = kArea + t * kPageSize;
+            const u64 cmd = page;
+            const u64 builder = page + 0x400;
+            const u64 texture = page + 0x800;
+            const u64 color = page + 0xC00;
+            const u64 region = page + 0xC40;
+            const u64 targets = page + 0xC80;
+            s.mem.Write(region, CopyRegion{0, 0, 0, 1, 1, 1});
+            s.mem.Write(targets, texture);
+            wrong += call(ProcId::CommandBufferInitialize, cmd, GuestSession::kDevice) != NVN_TRUE;
+            for (u32 round = 0; round < kRounds; ++round) {
+                call(ProcId::TextureBuilderSetDefaults, builder);
+                call(ProcId::TextureBuilderSetDevice, builder, GuestSession::kDevice);
+                call(ProcId::TextureBuilderSetFormat, builder, static_cast<u32>(Format::RGBA8));
+                call(ProcId::TextureBuilderSetSize2D, builder, 4, 1 + round % 7);
+                call(ProcId::TextureBuilderSetStorage, builder, GuestSession::kPool, t * 0x1000ULL);
+                wrong += call(ProcId::TextureInitialize, texture, builder) != NVN_TRUE;
+                call(ProcId::TexturePoolRegisterTexture, kMain + 0x700, 256 + t, texture);
+                s.mem.Write(color, std::array<f32, 4>{(round + 1) / 255.0f, (t + 1) / 255.0f, 0, 0});
+                call(ProcId::CommandBufferBeginRecording, cmd);
+                call(ProcId::CommandBufferSetRenderTargets, cmd, 1, targets);
+                call(ProcId::CommandBufferClearColor, cmd, 0, color, 0xF);
+                call(ProcId::CommandBufferCopyTextureToBuffer, cmd, texture, 0, region,
+                     gpu + kResults + (t * kRounds + round) * 4);
+                handles[t][round] = call(ProcId::CommandBufferEndRecording, cmd);
+                while (submitted[t] <= round) {
+                    std::this_thread::yield();
+                }
+                call(ProcId::TextureFinalize, texture);
+            }
+        });
+    }
+    const auto submit = [&](u64 handle) {
+        s.mem.Write(kMain + 0xC00, handle);
+        call(ProcId::QueueSubmitCommands, GuestSession::kQueue, 1, kMain + 0xC00);
+    };
+    while (std::ranges::any_of(submitted, [](const auto& n) { return n < kRounds; })) {
+        for (u32 t = 0; t < kThreads; ++t) {
+            const u32 next = submitted[t];
+            if (next < kRounds && handles[t][next] != 0) {
+                submit(handles[t][next]);
+                submitted[t] = next + 1;
+                if (next >= 8) {
+                    submit(handles[t][next - 8]); // its texture is gone, and may be another one now
+                }
+            }
+        }
+        call(ProcId::QueuePresentTexture, GuestSession::kQueue, kMain + 0x600, 0);
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    call(ProcId::QueueFinish, GuestSession::kQueue);
+    call(ProcId::MemoryPoolInvalidateMappedRange, GuestSession::kPool, kResults, 0x1000);
+    for (u32 i = 0; i < kThreads * kRounds; ++i) {
+        u32 value = 0;
+        s.mem.Read(GuestSession::kPoolStorage + kResults + i * 4, value);
+        wrong += value != (i / kRounds + 1) * 0x100 + i % kRounds + 1;
+    }
+    REQUIRE(wrong == 0);
+}
+
 TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_nvn][program]") {
     HeadlessVulkanFixture vk;
     if (!vk.available) {
@@ -1225,6 +1482,15 @@ TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list l
     // Nothing may stay behind when the game waits for the queue.
     s.Call("nvnQueueFinish", GuestSession::kQueue);
     REQUIRE(report() == 9);
+    // A sync queued twice is done when its last fence is.
+    for (const u32 reported : {10U, 11U}) {
+        submit_wait(reported, 0);
+        s.Call("nvnQueueFenceSync", GuestSession::kQueue, kWaitSync);
+    }
+    REQUIRE(report() == 9);
+    REQUIRE(s.Call("nvnSyncWait", kWaitSync, NVN_WAIT_TIMEOUT_MAXIMUM) !=
+            static_cast<u64>(SyncWaitResult::TimeoutExpired));
+    REQUIRE(report() == 11);
 
     s.Call("nvnEventFinalize", kEvent);
     REQUIRE(s.Call("nvnEventGetValue", kEvent) == 0);
@@ -1285,10 +1551,27 @@ TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list l
     REQUIRE(s.runtime.Stats().direct_dispatches == 1);
     REQUIRE(s.runtime.Stats().unsupported_calls == 0);
 
+    // Each list calls the one before it. Replay follows 8 calls, not 9.
+    u64 chain = outer;
+    for (u32 depth = 2; depth <= 9; ++depth) {
+        s.mem.Write(kCalled, chain);
+        s.BeginCommands(kOuter);
+        s.Call("nvnCommandBufferCallCommands", kOuter, 1, kCalled);
+        chain = s.EndCommands(kOuter);
+        if (depth == 8) {
+            s.Submit(chain);
+            REQUIRE(s.runtime.Stats().direct_dispatches == 2);
+            REQUIRE(s.runtime.Stats().unsupported_calls == 0);
+        }
+    }
+    s.Submit(chain);
+    REQUIRE(s.runtime.Stats().direct_dispatches == 2);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 1);
+
     s.Call("nvnDeviceFinalizeCommandHandle", GuestSession::kDevice, inner);
     s.Submit(outer);
-    REQUIRE(s.runtime.Stats().direct_dispatches == 1);
-    REQUIRE(s.runtime.Stats().unsupported_calls == 1);
+    REQUIRE(s.runtime.Stats().direct_dispatches == 2);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 2);
 }
 
 TEST_CASE("Direct NVN guest ABI, narrow bool masking, and memory pool isolation",
@@ -2524,25 +2807,13 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
     constexpr u64 kArea = 0x5000'0000ULL; // one page per thread
     constexpr u64 kPageSize = SyntheticGuestMemory::kPageSize;
 
-    /// Registers without a JIT, so each thread calls the dispatcher as a guest core does.
-    struct Registers final : GuestRegisters {
-        std::array<u64, 32> x{};
-        u64 GetX(int index) const override { return x[static_cast<std::size_t>(index)]; }
-        void SetX(int index, u64 value) override { x[static_cast<std::size_t>(index)] = value; }
-        u64 GetSP() const override { return 0; }
-        u64 GetPC() const override { return 0; }
-        void SetPC(u64) override {}
-        f32 GetF32(int) const override { return 0; }
-        void SetF32(int, f32) override {}
-        f64 GetF64(int) const override { return 0; }
-        void SetF64(int, f64) override {}
-    };
-
     GuestSession s{vk};
     const u64 gpu = s.InitPool(kPoolSize);
     REQUIRE(gpu != 0);
     // The memory adds pages on the first write, which is not safe on several threads.
-    const std::vector<u8> zero(kPageSize * (kThreads + 1));
+    constexpr u64 kKept = kArea + (kThreads + 1) * kPageSize; // buffers that stay: the table grows
+    const std::vector<u8> zero(kPageSize * (kThreads + 1) + kThreads * kRounds * 64);
+    const auto kept_buffer = [](u32 t, u32 round) { return kKept + (t * kRounds + round) * 64; };
     s.mem.WriteBytes(kArea, zero.data(), zero.size());
     s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), kPoolSize);
     if (GENERATE(false, true)) {
@@ -2585,6 +2856,10 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
                 const u64 address = call(ProcId::BufferGetAddress, buffer);
                 wrong += address != gpu + offset;
                 wrong += call(ProcId::BufferMap, buffer) != GuestSession::kPoolStorage + offset;
+                call(ProcId::BufferBuilderSetStorage, builder, GuestSession::kPool, offset + round, 1);
+                wrong += call(ProcId::BufferInitialize, kept_buffer(t, round), builder) != NVN_TRUE;
+                wrong += call(ProcId::BufferGetAddress, kept_buffer(t, round / 2)) !=
+                         gpu + offset + round / 2;
                 call(ProcId::CommandBufferBeginRecording, cmd);
                 for (u32 i = 0; i < 8; ++i) {
                     call(ProcId::CommandBufferClearBuffer, cmd, address + i * 4, 4,
@@ -2635,6 +2910,10 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
     call(ProcId::QueueSubmitCommands, GuestSession::kQueue, 1, own + 0x800);
     call(ProcId::QueueFinish, GuestSession::kQueue);
     call(ProcId::MemoryPoolInvalidateMappedRange, GuestSession::kPool, 0, kPoolSize);
+    for (u32 i = 0; i < kThreads * kRounds; ++i) {
+        wrong += call(ProcId::BufferGetAddress, kept_buffer(i / kRounds, i % kRounds)) !=
+                 gpu + i / kRounds * 0x1000ULL + i % kRounds;
+    }
     REQUIRE(wrong == 0);
     REQUIRE(s.runtime.Stats().unsupported_calls == 0);
     for (u32 t = 0; t < kThreads; ++t) {
@@ -2675,6 +2954,7 @@ TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and p
     };
     std::atomic<u32> presents = 0;
     std::atomic<u32> report_at_present = 0;
+    std::mutex queue_mutex; // the runtime uses it until the session is gone
     GuestSession s{vk};
     const std::vector<u8> zero(SyntheticGuestMemory::kPageSize);
     for (const u64 page : {0x2100'1000ULL, 0x2400'0000ULL, GuestSession::kPoolStorage}) {
@@ -2696,7 +2976,6 @@ TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and p
     s.Call("nvnWindowBuilderSetDevice", kWindowBuilder, GuestSession::kDevice);
     s.Call("nvnWindowBuilderSetTextures", kWindowBuilder, 1, kList);
     REQUIRE(s.Call("nvnWindowInitialize", kWindow, kWindowBuilder) == NVN_TRUE);
-    std::mutex queue_mutex;
     s.runtime.SetQueueSubmitMutex(&queue_mutex);
     s.runtime.SetPresentCallback([&](VkImage, VkImageView, VkFormat, u32, u32) {
         report_at_present = report();
@@ -2717,6 +2996,7 @@ TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and p
         s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
         // The sync was signaled in the last round, which must not count.
         s.Call("nvnQueueFenceSync", GuestSession::kQueue, kSync);
+        CHECK(s.Call("nvnQueueWaitSync", GuestSession::kQueue, kSync) == NVN_TRUE);
         CHECK(s.Call("nvnSyncWait", kSync, 0) == static_cast<u64>(SyncWaitResult::TimeoutExpired));
         // Neither a flush nor a call that stops the replay waits for the signal.
         s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0x200, 4);
@@ -2779,7 +3059,7 @@ TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and p
     CHECK(kept == 200);
 
     // Work that still waits for a signal must not keep the runtime from going away.
-    s.Call("nvnEventSignal", kEvent, 0, 0);
+    s.Call("nvnEventSignal", kLater, 0, 0);
     s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
 }
 

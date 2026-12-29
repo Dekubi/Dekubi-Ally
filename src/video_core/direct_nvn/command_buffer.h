@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -212,8 +214,15 @@ struct CmdPushComputeConstants {
     std::vector<u8> data;
 };
 
+struct RecordedCommandList;
+
+/// Replay refuses deeper calls. It also bounds how deep freeing a list can recurse.
+constexpr u32 kMaxCallDepth = 8;
+
 struct CmdCallCommands {
     std::vector<NvnCommandHandle> handles;
+    /// The list of each handle, filled in when the calling list ends. Null when there was none.
+    std::vector<std::shared_ptr<const RecordedCommandList>> lists;
 };
 
 struct CmdBindImage {
@@ -333,6 +342,12 @@ using CommandToken = std::variant<
 
 struct RecordedCommandList {
     std::vector<CommandToken> tokens;
+    /// Whether it, or a list it calls, writes memory or waits for an event.
+    bool has_events = false;
+    /// How many levels of lists it calls.
+    u32 call_depth = 0;
+    /// The game freed it or recorded over it, while a list that calls it may still be there.
+    mutable std::atomic<bool> dropped = false;
 };
 
 } // namespace VideoCore::DirectNvn
