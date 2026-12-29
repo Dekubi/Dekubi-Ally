@@ -79,8 +79,8 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
 - ASTC textures kept as BC3 instead of RGBA8 (`101b58d44`): the game had allocated 8.2 GB of GPU memory on an 8 GB card, and 1.7 GB of it
   sat in system memory. Now 5.1 GB, of which 0.1 GB. Private memory 12.0 to 8.9 GB. Frames went from 44 to 59 ms down to 37 to 39 ms, compared
   across separate runs (old and new cannot alternate in one run).
-- Newest build (`0d9b9b440`), one run standing still: about 32 ms per frame (31 FPS), 6.6 GB of video memory in use on the whole card, GPU 35 to 40%
-  busy. The build before it took about 30 ms in one run; the difference is within what separate runs vary.
+- `17c5ccc1e`, one run standing still: 26.3 to 27.3 ms per frame (about 38 FPS), 5.7 GB of video memory in use on the whole card, about 1 GB of it by
+  other programs. An hour earlier `0d9b9b440` took about 32 ms and `b2f67b529` about 30 ms, with more programs on the GPU.
 - Gains since `749e7f90d`, each alternated within one run: called lists looked up once 2.9 (+-0.3) ms (`fc2c2e505`), synced buffers remembered 2.0
   (+-0.5) ms (`b80befac3`), draws trimmed 1.1 (+-0.5) ms (`d6568d724`), tables that never move 0.7 (+-0.3) ms (`75e8cd33f`). Separate runs still vary
   from 27.5 to 32 ms, so their sum is not visible there.

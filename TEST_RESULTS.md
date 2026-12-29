@@ -84,7 +84,8 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
 - `17c5ccc1e`: 26 cases, 59959 assertions pass, normally and under the validation layer (same two messages); the thread tests passed 60 times in a
-  row. Kakariko walk on `0d9b9b440`: 4,920 frames, no crash, same three known log errors. Four rounds of independent read-only review; the last one
+  row. Kakariko walk: 4,980 frames, no crash, same three known log errors. An earlier walk on `0d9b9b440` (4,920 frames, no crash) was in
+  another save slot. In the Kakariko doorway the picture was compared by eye with the default renderer: same scene, lighting and HUD. Four rounds of independent read-only review; the last one
   found nothing that blocks this branch, and its two confirmed faults are fixed in `17c5ccc1e` (not reviewed again).
 - Link turning solid red is the game's low-health effect, not a fault.
 - `749e7f90d`: 24 cases, 56563 assertions pass, normally and once under the validation layer (same two messages). Kakariko walk: 5,940 frames, no crash,
