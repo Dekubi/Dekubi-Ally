@@ -345,8 +345,8 @@ void RendererVulkan::PresentDirectNvnImage(VkImage src_image, VkImageView, VkFor
 
     frame->render_tick = scheduler.Flush(*frame->render_ready);
     present_manager.Present(frame);
-    scheduler.DispatchWork();
-    scheduler.Wait(frame->render_tick);
+    // The game may draw to this image next: its commands must be submitted after the copy.
+    scheduler.WaitWorker();
     gpu.RendererFrameEndNotify();
 }
 

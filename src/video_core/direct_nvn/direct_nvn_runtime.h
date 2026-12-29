@@ -434,7 +434,12 @@ private:
         u32 generation = 0;
         bool alive = false;
         std::vector<u32> texture_ids;
-        std::vector<u64> slot_last_present_tick;
+        struct SlotPresent {
+            u32 queue_id = 0;
+            u32 queue_generation = 0;
+            u64 tick = 0;
+        };
+        std::vector<SlotPresent> slot_last_present;
         u32 num_active = 0;
         u32 next_acquire_slot = 0;
         s32 present_interval = 1;

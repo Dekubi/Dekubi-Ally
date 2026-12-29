@@ -2526,7 +2526,7 @@ bool DirectNvnRuntime::WindowInitialize(u64 window_vaddr, const WindowBuilderPod
     const u32 id = AllocateSlot(m_windows, m_next_generation);
     auto& win = m_windows[id - 1];
     win.texture_ids = std::move(tex_ids);
-    win.slot_last_present_tick.assign(win.texture_ids.size(), 0);
+    win.slot_last_present.assign(win.texture_ids.size(), {});
     win.num_active = static_cast<u32>(win.texture_ids.size());
     win.next_acquire_slot = 0;
     win.present_interval = static_cast<s32>(builder.present_interval);
@@ -2612,7 +2612,10 @@ WindowAcquireTextureResult DirectNvnRuntime::WindowAcquireTexture(u64 window_vad
         if (auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem)) {
             if (shdr->id <= m_syncs.size() && m_syncs[shdr->id - 1].alive) {
                 auto& s = m_syncs[shdr->id - 1];
-                s.tick = win.slot_last_present_tick[slot];
+                const auto& present = win.slot_last_present[slot];
+                s.queue_id = present.queue_id;
+                s.queue_generation = present.queue_generation;
+                s.tick = present.tick;
                 s.signaled = true;
             }
         }
@@ -2668,20 +2671,35 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
             .signalSemaphoreCount = 0,
             .pSignalSemaphores = nullptr,
         };
-        // The frontend presents from the same queue, so the GPU keeps the order without a CPU wait.
         SubmitGraphicsQueue(submit_info, *fence);
-        const u64 present_tick = ++m_global_submitted_tick;
-        q.last_submitted_tick = present_tick;
+        q.last_submitted_tick = ++m_global_submitted_tick;
         q.in_flight.push_back(SubmittedBatch{
-            .tick = present_tick,
+            .tick = q.last_submitted_tick,
             .fence = std::move(fence),
             .cmdbuf_alloc = std::move(cmd_alloc),
             .transient_buffers = {},
         });
 
+        // The frontend copies the image on the same queue, so the GPU keeps the order without a CPU
+        // wait. An empty submission after it tells when the copy is done with the image.
         m_present_callback(*tex.image, *tex.image_view, tex.vk_format, tex.width, tex.height);
+        auto copy_fence = m_device.GetLogical().CreateFence({
+            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+        });
+        SubmitGraphicsQueue({.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO}, *copy_fence);
+        const u64 present_tick = ++m_global_submitted_tick;
+        q.last_submitted_tick = present_tick;
+        q.in_flight.push_back(SubmittedBatch{
+            .tick = present_tick,
+            .fence = std::move(copy_fence),
+            .cmdbuf_alloc = {nullptr, CommandBufferDeleter{}},
+            .transient_buffers = {},
+        });
         PollQueueCompletions(q);
-        win.slot_last_present_tick[static_cast<std::size_t>(texture_index)] = present_tick;
+        win.slot_last_present[static_cast<std::size_t>(texture_index)] = {
+            qhdr->id, qhdr->generation, present_tick};
         m_stats.direct_presents++;
         ReleaseFinalizedTextures();
         if (win.present_interval > 0) {
@@ -2885,7 +2903,8 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
     if (q.in_flight.empty()) {
         q.completed_tick = std::max(q.completed_tick, present_tick);
     }
-    win.slot_last_present_tick[static_cast<std::size_t>(texture_index)] = present_tick;
+    win.slot_last_present[static_cast<std::size_t>(texture_index)] = {
+        qhdr->id, qhdr->generation, present_tick};
     m_stats.direct_presents++;
     ReleaseFinalizedTextures();
 }

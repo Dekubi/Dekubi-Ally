@@ -1987,6 +1987,86 @@ TEST_CASE("Direct NVN packed NVNtextureHandle pools, timed SyncWait, and Maxwell
     REQUIRE(cb_width == 32);
     REQUIRE(cb_height == 16);
 
+    // The fence of an acquired image is done when the GPU is done with the frontend's copy. A copy
+    // that waits for this test stands in for a slow GPU.
+    if (vk.device->HasTimelineSemaphore()) {
+        const auto& dld = vk.device->GetDispatchLoader();
+        const VkDevice logical = *vk.device->GetLogical();
+        auto signal = reinterpret_cast<PFN_vkSignalSemaphore>(
+            dld.vkGetDeviceProcAddr(logical, "vkSignalSemaphore"));
+        if (signal == nullptr) {
+            signal = reinterpret_cast<PFN_vkSignalSemaphore>(
+                dld.vkGetDeviceProcAddr(logical, "vkSignalSemaphoreKHR"));
+        }
+        REQUIRE(signal != nullptr);
+        const VkSemaphoreTypeCreateInfo timeline{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .pNext = nullptr,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+            .initialValue = 0,
+        };
+        const auto release = vk.device->GetLogical().CreateSemaphore({
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            .pNext = &timeline,
+            .flags = 0,
+        });
+        const u64 sync_obj = 0x2100'0C00ULL;
+        const u64 index_vaddr = 0x2100'0D00ULL;
+        const u64 fn_sync_wait = resolve("nvnSyncWait");
+        REQUIRE(guest.CallArm64(resolve("nvnSyncInitialize"), sync_obj, device) == NVN_TRUE);
+
+        runtime.SetPresentCallback([&](VkImage, VkImageView, VkFormat, u32, u32) {
+            const u64 released = 1;
+            const VkTimelineSemaphoreSubmitInfo values{
+                .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                .pNext = nullptr,
+                .waitSemaphoreValueCount = 1,
+                .pWaitSemaphoreValues = &released,
+                .signalSemaphoreValueCount = 0,
+                .pSignalSemaphoreValues = nullptr,
+            };
+            const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            const VkSemaphore semaphore = *release;
+            const VkSubmitInfo submit{
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .pNext = &values,
+                .waitSemaphoreCount = 1,
+                .pWaitSemaphores = &semaphore,
+                .pWaitDstStageMask = &stage,
+                .commandBufferCount = 0,
+                .pCommandBuffers = nullptr,
+                .signalSemaphoreCount = 0,
+                .pSignalSemaphores = nullptr,
+            };
+            vk.device->GetGraphicsQueue().Submit(submit);
+        });
+        guest.CallArm64(fn_q_present, q_obj, w_obj, 0);
+        guest.CallArm64(resolve("nvnWindowAcquireTexture"), w_obj, sync_obj, index_vaddr);
+        CHECK(guest.CallArm64(fn_sync_wait, sync_obj, 0) ==
+              static_cast<u64>(SyncWaitResult::TimeoutExpired));
+
+        // A frontend that fails must not free commands the GPU still has to run.
+        runtime.SetPresentCallback([](VkImage, VkImageView, VkFormat, u32, u32) {
+            throw std::runtime_error{"no memory for the frame"};
+        });
+        CHECK_THROWS(runtime.QueuePresentTexture(q_obj, w_obj, 0, mem));
+
+        const VkSemaphoreSignalInfo signal_info{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+            .pNext = nullptr,
+            .semaphore = *release,
+            .value = 1,
+        };
+        REQUIRE(signal(logical, &signal_info) == VK_SUCCESS);
+        // Already signaled when the GPU was done before this call.
+        const u64 done = guest.CallArm64(fn_sync_wait, sync_obj, NVN_WAIT_TIMEOUT_MAXIMUM);
+        CHECK((done == static_cast<u64>(SyncWaitResult::ConditionSatisfied) ||
+               done == static_cast<u64>(SyncWaitResult::AlreadySignaled)));
+        guest.CallArm64(resolve("nvnQueueFinish"), q_obj);
+        runtime.SetPresentCallback(
+            [&](VkImage, VkImageView, VkFormat, u32, u32) { callback_fired = true; });
+    }
+
     // A finalized texture stays usable for the commands recorded before, then goes away.
     guest.CallArm64(resolve("nvnTextureFinalize"), t_obj);
     for (const bool usable : {true, true, false}) {
