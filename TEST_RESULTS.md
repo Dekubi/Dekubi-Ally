@@ -83,6 +83,8 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `749e7f90d`: 24 cases, 56563 assertions pass, normally and once under the validation layer (same two messages). Kakariko walk: 5,940 frames, no crash,
+  same three known log errors. Independent read-only review: the same bytes are sent in the same order. Link still turns solid red at times.
 - `101b58d44`: 24 cases, 56563 assertions pass, normally and once under the validation layer (same two messages). The ASTC test now runs with RGBA8
   and BC3 storage, a size that is no multiple of 4, and a write that would split a BC3 block. New since `d31ec4f21`: buffer getters, and a copy
   between two buffers. Not tested: small mip levels, copies between ASTC textures.

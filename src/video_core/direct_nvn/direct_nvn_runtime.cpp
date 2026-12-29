@@ -11,6 +11,7 @@
 #include <deque>
 #include <fstream>
 #include <utility>
+#include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
 #include "common/cityhash.h"
@@ -57,6 +58,21 @@ private:
 };
 
 constexpr u64 kPoolChunk = 64ULL << 10;
+
+/// Calls func(begin, end) for each part of a range that is not in the set.
+template <typename Func>
+void ForEachMissing(const boost::icl::interval_set<u64>& set, u64 begin, u64 end, Func&& func) {
+    for (auto it = set.lower_bound(boost::icl::interval<u64>::right_open(begin, end));
+         it != set.end() && it->lower() < end; ++it) {
+        if (begin < it->lower()) {
+            func(begin, it->lower());
+        }
+        begin = (std::max)(begin, it->upper());
+    }
+    if (begin < end) {
+        func(begin, end);
+    }
+}
 /// Bytes that go to the GPU with the next submission.
 constexpr u64 kNextTick = (std::numeric_limits<u64>::max)();
 using SentRange = boost::icl::interval<u64>;
@@ -4566,9 +4582,10 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     // guest CPU without explicit FlushMappedRange. Sync the referenced range before GPU reads it.
     // Commands see guest memory as it is at submission, so each byte is copied once. Copying it again
     // could also undo what an earlier part of the submission has written by then.
-    // Both hold GPU addresses, which no two pools share.
-    boost::icl::interval_set<u64> synced_ranges;
+    // Both hold GPU addresses, which no two pools share. A range is in one of them, or in both.
+    boost::icl::interval_set<u64> synced_ranges; // sent if new, not compared
     boost::icl::interval_set<u64> compared_ranges;
+    boost::container::small_vector<std::pair<u64, u64>, 8> missing;
     auto sync_guest_buffer = [&](const ResolvedBuffer& res, u64 size, bool gpu_writes = false) {
         const bool compare = gpu_writes || size <= kMaxUnflushedCompare;
         if (size == 0 || res.pool_id == 0 || res.pool_id > m_pools.size()) {
@@ -4577,11 +4594,17 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         auto& pool = m_pools[res.pool_id - 1];
         pool.gpu_changed |= gpu_writes;
         const u64 begin = pool.gpu_base + res.offset;
-        const auto range = boost::icl::interval<u64>::right_open(begin, begin + size);
         // Without a copy to compare with, both ways send every byte.
         const bool whole = compare || pool.cpu_copy.empty();
-        boost::icl::interval_set<u64> missing{range};
-        missing -= whole ? compared_ranges : synced_ranges;
+        missing.clear();
+        ForEachMissing(compared_ranges, begin, begin + size, [&](u64 from, u64 to) {
+            if (whole) {
+                missing.emplace_back(from, to);
+            } else {
+                ForEachMissing(synced_ranges, from, to,
+                               [&](u64 at, u64 end) { missing.emplace_back(at, end); });
+            }
+        });
         if (missing.empty()) {
             return;
         }
@@ -4595,14 +4618,12 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         auto mapped = pool.vk_buffer.Mapped();
         if (res.offset <= mapped.size() && size <= mapped.size() - res.offset) {
             std::scoped_lock contents{ContentsLock(pool)};
-            for (const auto& part : missing) {
-                SyncPool(pool, part.lower() - pool.gpu_base, part.upper() - part.lower(),
+            for (const auto& [from, to] : missing) {
+                SyncPool(pool, from - pool.gpu_base, to - from,
                          compare ? PoolSync::Changed : PoolSync::FirstUse, mem);
             }
-            synced_ranges.add(range);
-            if (whole) {
-                compared_ranges.add(range);
-            }
+            (whole ? compared_ranges : synced_ranges)
+                .add(boost::icl::interval<u64>::right_open(begin, begin + size));
         }
     };
     VkViewport viewport{0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};

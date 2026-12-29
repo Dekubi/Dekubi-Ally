@@ -79,9 +79,14 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
 - ASTC textures kept as BC3 instead of RGBA8 (`101b58d44`): the game had allocated 8.2 GB of GPU memory on an 8 GB card, and 1.7 GB of it
   sat in system memory. Now 5.1 GB, of which 0.1 GB. Private memory 12.0 to 8.9 GB. Frames went from 44 to 59 ms down to 37 to 39 ms, compared
   across separate runs (old and new cannot alternate in one run).
+- Finding the bytes to send without building a set (`749e7f90d`): old and new alternated within one run, 48 pairs. 2.2 (+-0.3) ms less per frame,
+  34.9 to 32.7 ms (about 30 FPS). Not compared with the default renderer again.
+- Tried and dropped: flushes that hold a pool's lock for 64 KiB at a time, 0.5 (+-0.2) ms slower.
+- CPU samples of the replay thread on `101b58d44`: 15% idle, 68% our own code, 16% driver work, 1% waiting for a lock in the driver. The 18% before
+  was gone once video memory was no longer overfull. Destroying Vulkan objects costs 0.6 ms per frame, so reusing images is not worth it.
 - Tried and dropped: skipping unchanged binds, reusing descriptor sets and caching framebuffers, 0.2 (+-0.4) ms. Only 9% of sets repeat.
 - Tried and dropped: polling the fence instead of waiting in the driver, 0.7 (+-0.3) ms slower.
-- CPU samples of the replay thread on `d31ec4f21`: 21% idle, 49% our own code, 18% waiting for a lock in the driver, 12% driver work. About a
+- Before that, on `d31ec4f21`: 21% idle, 49% our own code, 18% waiting for a lock in the driver, 12% driver work. About a
   fifth of its working time destroys Vulkan objects that finished submissions no longer need. Replay costs 26 to 27 ms per frame.
 - Four more runs were thrown away: another project compiled and ran tests on the PC at the same time.
 - Tried and dropped: remembering recent lookups in replay, 0.5 (+-0.8) ms.
