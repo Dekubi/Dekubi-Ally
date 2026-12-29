@@ -1,6 +1,6 @@
 # Direct NVN Benchmarks — Dekubi Ally
 
-> **Scope:** section 1 is a synthetic test. Section 2 is a first game comparison: one run per renderer, one spot. 1%/0.1% lows and per-frame CPU/GPU times are not measured yet.
+> **Scope:** section 1 is a synthetic test. Section 2 compares both renderers in the game at one spot. Outdoor Castle Town is not measured yet.
 
 ---
 
@@ -19,6 +19,21 @@
 ---
 
 ## 2. Commercial Game A/B Benchmarks (LLE Fallback vs. Direct NVN)
+### Latest: `101b58d44`, two runs each, alternating
+Same build (plus one temporary log line for each frame), same save and spot as below: "Hookshot Get", standing in the Kakariko doorway,
+RTX 5060 8 GB, last 30 s of each run. A low is the average of the slowest 1% or 0.1% of frames.
+
+| Renderer | FPS | 1% low | 0.1% low | P50 | P95 | P99 | Longest | GPU load | RAM (private) | Video memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Default (LLE), run 1 | 67.7 | 44.9 | 37.2 | 14.5 ms | 18.6 ms | 20.9 ms | 29.1 ms | 48% | 7.1 GB | 4.9 GB |
+| Default (LLE), run 2 | 63.0 | 38.2 | 28.4 | 15.6 ms | 20.4 ms | 22.6 ms | 35.7 ms | 47% | 7.0 GB | 4.9 GB |
+| Direct NVN, run 1 | 27.3 | 17.7 | 15.6 | 36.0 ms | 45.8 ms | 52.8 ms | 63.9 ms | 32% | 8.8 GB | 6.3 GB |
+| Direct NVN, run 2 | 26.5 | 17.8 | 16.1 | 36.9 ms | 48.0 ms | 53.5 ms | 61.9 ms | 29% | 8.8 GB | 6.3 GB |
+
+**Direct NVN is still about 2.4 times slower and uses more memory, so the default renderer stays the default.** It keeps the GPU less
+busy, so the time is lost on the CPU. The 0.1% lows rest on 1 or 2 frames per run.
+
+### First comparison
 Ocarina of Time (Switch 2), 2026-12-29, RTX 5060 8 GB, commit `0c7c320fb`, save "Hookshot Get", Link standing still in the
 Kakariko Village doorway. Rates are from the presenter's 10-second reports, the last 50 to 60 s of each run.
 
@@ -61,6 +76,13 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
   less than 1.5 CPU cores. Neither: 50.3 ms. Replay thread only: 49.0 ms. Thread and parts: 44.3 ms (about 23 FPS). Parts save 5.3 (+-0.7) ms
   against the thread alone. In this run the thread alone saved 1.4 (+-1.1) ms, not clearly measurable.
   Parts of 60, 150 and 400 draws differ by about 1 ms. The PC was in use, so these numbers are higher than on a quiet PC.
+- ASTC textures kept as BC3 instead of RGBA8 (`101b58d44`): the game had allocated 8.2 GB of GPU memory on an 8 GB card, and 1.7 GB of it
+  sat in system memory. Now 5.1 GB, of which 0.1 GB. Private memory 12.0 to 8.9 GB. Frames went from 44 to 59 ms down to 37 to 39 ms, compared
+  across separate runs (old and new cannot alternate in one run).
+- Tried and dropped: skipping unchanged binds, reusing descriptor sets and caching framebuffers, 0.2 (+-0.4) ms. Only 9% of sets repeat.
+- Tried and dropped: polling the fence instead of waiting in the driver, 0.7 (+-0.3) ms slower.
+- CPU samples of the replay thread on `d31ec4f21`: 21% idle, 49% our own code, 18% waiting for a lock in the driver, 12% driver work. About a
+  fifth of its working time destroys Vulkan objects that finished submissions no longer need. Replay costs 26 to 27 ms per frame.
 - Four more runs were thrown away: another project compiled and ran tests on the PC at the same time.
 - Tried and dropped: remembering recent lookups in replay, 0.5 (+-0.8) ms.
 - Tried and dropped: hardware float atomics on NVIDIA. The shader went from 0.15 to 0.02 ms, about 0.14 ms per frame.

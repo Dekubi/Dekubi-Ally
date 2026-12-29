@@ -83,6 +83,12 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `101b58d44`: 24 cases, 56563 assertions pass, normally and once under the validation layer (same two messages). The ASTC test now runs with RGBA8
+  and BC3 storage, a size that is no multiple of 4, and a write that would split a BC3 block. New since `d31ec4f21`: buffer getters, and a copy
+  between two buffers. Not tested: small mip levels, copies between ASTC textures.
+  Walks with camera and pause menu: Kakariko 5,640 frames, a Castle Town shop 7,380, no crash, same three known log errors, no refused texture write.
+  Independent read-only review: its one serious finding (a BC3 image as the source of a blit) does not apply, Vulkan requires that support.
+  Picture quality against the default renderer was looked at, not measured. Link still turns red at times in Kakariko.
 - `d31ec4f21`: 22 cases, 55814 assertions pass, normally and once under the validation layer (same two messages). New tests: the order of
   submissions, fences and presents with the replay thread; a long submission in parts. Without the fix that copies each byte once, the
   second one reads 0 instead of 7 in 3 of 3 runs. Not covered: a race in `SyncWait` found by review. Taking its fix out does not fail the test.

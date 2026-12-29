@@ -22,6 +22,7 @@
 #include "video_core/direct_nvn/shader_translator.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/textures/astc.h"
+#include "video_core/textures/bcn.h"
 #include "video_core/textures/decoders.h"
 
 namespace VideoCore::DirectNvn {
@@ -257,6 +258,43 @@ bool GetAstcBlockDimensions(Format fmt, u32& out_bw, u32& out_bh) noexcept {
     out_bw = kAstcDims[idx].first;
     out_bh = kAstcDims[idx].second;
     return true;
+}
+
+bool IsAstc(Format fmt) noexcept {
+    u32 width = 0;
+    u32 height = 0;
+    return GetAstcBlockDimensions(fmt, width, height);
+}
+
+// ASTC texels are kept as BC3, a quarter of the size of RGBA8, or as RGBA8.
+bool IsBc3(VkFormat format) noexcept {
+    return format == VK_FORMAT_BC3_UNORM_BLOCK || format == VK_FORMAT_BC3_SRGB_BLOCK;
+}
+
+VkFormat AstcToBc3(VkFormat rgba8) noexcept {
+    return rgba8 == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+}
+
+u64 DecodedAstcSize(u32 width, u32 height, u32 depth, bool bc3) noexcept {
+    return bc3 ? u64{Common::DivCeil(width, 4U)} * Common::DivCeil(height, 4U) * depth * 16
+               : u64{width} * height * depth * 4;
+}
+
+void DecodeAstc(std::span<const u8> astc, u32 width, u32 height, u32 depth, u32 block_width,
+                u32 block_height, bool bc3, std::span<u8> out) {
+    if (!bc3) {
+        Tegra::Texture::ASTC::Decompress(astc, width, height, depth, block_width, block_height, out);
+        return;
+    }
+    std::vector<u8> rgba(DecodedAstcSize(width, height, depth, false));
+    Tegra::Texture::ASTC::Decompress(astc, width, height, depth, block_width, block_height, rgba);
+    Tegra::Texture::BCN::CompressBC3(rgba, width, height, depth, out);
+}
+
+// Whether a region of a level can be written on its own when texels are stored in 4x4 blocks.
+bool CoversBc3Blocks(u32 x, u32 y, u32 width, u32 height, u32 level_width, u32 level_height) noexcept {
+    return x % 4 == 0 && y % 4 == 0 && ((x + width) % 4 == 0 || x + width == level_width) &&
+           ((y + height) % 4 == 0 || y + height == level_height);
 }
 
 template <typename T>
@@ -1947,7 +1985,8 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
             .flags = 0,
             .image = *tex.image,
             .viewType = type,
-            .format = ToVkFormat(format),
+            .format = IsAstc(format) && IsBc3(tex.vk_format) ? AstcToBc3(ToVkFormat(format))
+                                                             : ToVkFormat(format),
             .components = components,
             .subresourceRange =
                 {
@@ -1969,7 +2008,7 @@ VkImageView DirectNvnRuntime::GetTextureView(TextureEntry& tex, const TextureVie
 bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilderPod& builder,
                                          GuestMemoryView& mem) {
     const Format fmt = static_cast<Format>(builder.format);
-    const VkFormat vk_fmt = ToVkFormat(fmt);
+    VkFormat vk_fmt = ToVkFormat(fmt);
     constexpr u32 kMaxTextureDim = 16384U;
     if (vk_fmt == VK_FORMAT_UNDEFINED || builder.width == 0 || builder.height == 0 ||
         builder.width > kMaxTextureDim || builder.height > kMaxTextureDim) {
@@ -1982,6 +2021,11 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
     const bool is_3d = target == TextureTarget::Target3D;
     const bool is_cube =
         target == TextureTarget::TargetCubemap || target == TextureTarget::TargetCubemapArray;
+    // shortcut: BC1 is not used when the setting asks for it. Add it for cards with 4 GB.
+    if (IsAstc(fmt) && !is_1d && !is_3d && m_device.IsOptimalBcnSupported() &&
+        Settings::GetAstcRecompression() != Settings::AstcRecompression::Uncompressed) {
+        vk_fmt = AstcToBc3(vk_fmt);
+    }
     const u32 height = is_1d ? 1U : builder.height;
     const u32 depth = is_3d ? std::max(1U, builder.depth) : 1U;
     const u32 layers = TextureLayers(target, builder.height, builder.depth);
@@ -2312,7 +2356,14 @@ void DirectNvnRuntime::TextureWriteTexels(u64 texture_vaddr, const TextureViewPo
     const FormatBlock block = GetFormatBlock(tex.format);
     const u64 guest_bytes = static_cast<u64>(Common::DivCeil(rw, block.width)) *
                             Common::DivCeil(rh, block.height) * block.bytes * slices;
-    const u64 byte_size = is_astc ? static_cast<u64>(rw) * rh * slices * 4ULL : guest_bytes;
+    const bool bc3 = is_astc && IsBc3(tex.vk_format);
+    if (bc3 && !CoversBc3Blocks(static_cast<u32>(region.xoffset), static_cast<u32>(region.yoffset),
+                                rw, rh, std::max(1U, tex.width >> mip),
+                                std::max(1U, tex.height >> mip))) {
+        RecordUnsupportedCall("ASTC texels written across BC3 blocks");
+        return;
+    }
+    const u64 byte_size = is_astc ? DecodedAstcSize(rw, rh, slices, bc3) : guest_bytes;
     if (byte_size == 0 || byte_size > 128ULL * 1024ULL * 1024ULL) {
         return;
     }
@@ -2337,8 +2388,8 @@ void DirectNvnRuntime::TextureWriteTexels(u64 texture_vaddr, const TextureViewPo
         if (!mem.ReadBytes(data_vaddr, astc_src.data(), astc_src.size())) {
             return;
         }
-        Tegra::Texture::ASTC::Decompress(
-            astc_src, rw, rh, slices, astc_bw, astc_bh,
+        DecodeAstc(
+            astc_src, rw, rh, slices, astc_bw, astc_bh, bc3,
             std::span<u8>(reinterpret_cast<u8*>(mapped.data()),
                           static_cast<std::size_t>(byte_size)));
     } else if (!mem.ReadBytes(data_vaddr, mapped.data(), byte_size)) {
@@ -3662,6 +3713,7 @@ void DirectNvnRuntime::UploadPackagedTexture(vk::CommandBuffer& cmd, TextureEntr
     u32 astc_width = 0;
     u32 astc_height = 0;
     const bool is_astc = GetAstcBlockDimensions(tex.format, astc_width, astc_height);
+    const bool bc3 = is_astc && IsBc3(tex.vk_format);
 
     const TiledLayout layout =
         GetTiledLayout(block.width, block.height, block.bytes, tex.width, tex.height,
@@ -3669,7 +3721,7 @@ void DirectNvnRuntime::UploadPackagedTexture(vk::CommandBuffer& cmd, TextureEntr
                        tex.packaged_block_height_log2);
     const u64 layer_size = layout.layer_size;
     const auto host_size = [&](const TiledLayout::Level& level) {
-        return is_astc ? u64{level.width} * level.height * level.depth * 4
+        return is_astc ? DecodedAstcSize(level.width, level.height, level.depth, bc3)
                        : u64{level.blocks_x} * level.blocks_y * level.depth * block.bytes;
     };
     u64 host_layer_size = 0;
@@ -3733,8 +3785,8 @@ void DirectNvnRuntime::UploadPackagedTexture(vk::CommandBuffer& cmd, TextureEntr
                                              level.block_depth_log2, 1,
                                              native_tiling);
             if (is_astc) {
-                Tegra::Texture::ASTC::Decompress(linear, level.width, level.height, level.depth,
-                                                 astc_width, astc_height, host);
+                DecodeAstc(linear, level.width, level.height, level.depth, astc_width, astc_height,
+                           bc3, host);
             }
             copies.push_back({
                 .bufferOffset = host_offset,
@@ -4620,7 +4672,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                 (pod.flags & ViewHasFormat) != 0 && !IsDepthFormat(tex.format) &&
                 !IsDepthFormat(wanted) && ToVkFormat(wanted) != VK_FORMAT_UNDEFINED &&
                 GetFormatBlock(wanted).bytes == block.bytes;
-            if (block.width > 1 && (!reformat || GetFormatBlock(wanted).width > 1)) {
+            if (block.width > 1 &&
+                (!reformat || GetFormatBlock(wanted).width > 1 || IsAstc(tex.format))) {
                 RecordUnsupportedCall("compressed render target");
                 return VK_FORMAT_UNDEFINED;
             }
@@ -5480,8 +5533,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             const u32 layer =
                                 (t.src_view.flags & ViewHasLayers) != 0 ? u32{t.src_view.min_layer} : 0U;
                             const FormatBlock block = GetFormatBlock(tex->format);
-                            const u64 size = static_cast<u64>(Common::DivCeil(width, block.width)) *
-                                             Common::DivCeil(height, block.height) * block.bytes;
+                            // shortcut: ASTC texels arrive as they are stored here, not as ASTC.
+                            // Encode them when a game reads such a texture back.
+                            const u64 size =
+                                IsAstc(tex->format)
+                                    ? DecodedAstcSize(width, height, 1, IsBc3(tex->vk_format))
+                                    : static_cast<u64>(Common::DivCeil(width, block.width)) *
+                                          Common::DivCeil(height, block.height) * block.bytes;
                             const auto dst = ResolveGpuAddress(t.dst_address, size, mem);
                             if (dst) {
                                 sync_guest_buffer(*dst, size, true);
@@ -5870,9 +5928,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         u32 astc_bh = 0;
                         if (GetAstcBlockDimensions(dst->format, astc_bw, astc_bh)) {
                             const auto& pool = m_pools[resolved->pool_id - 1];
-                            const u64 rgba_bytes = static_cast<u64>(w) * h * slices * 4ULL;
+                            const bool bc3 = IsBc3(dst->vk_format);
+                            if (bc3 && !CoversBc3Blocks(xoff, yoff, w, h, mip_width, mip_height)) {
+                                RecordUnsupportedCall("ASTC texels copied across BC3 blocks");
+                                return;
+                            }
+                            const u64 host_bytes = DecodedAstcSize(w, h, slices, bc3);
                             std::vector<u8> astc_src(static_cast<std::size_t>(guest_bytes));
-                            if (rgba_bytes > 256ULL * 1024ULL * 1024ULL || pool.guest_vaddr == 0 ||
+                            if (host_bytes > 256ULL * 1024ULL * 1024ULL || pool.guest_vaddr == 0 ||
                                 !mem.ReadBytes(pool.guest_vaddr + resolved->offset, astc_src.data(),
                                                astc_src.size())) {
                                 return;
@@ -5882,7 +5945,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                     .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                     .pNext = nullptr,
                                     .flags = 0,
-                                    .size = rgba_bytes,
+                                    .size = host_bytes,
                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                     .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                                     .queueFamilyIndexCount = 0,
@@ -5890,13 +5953,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                 },
                                 Vulkan::MemoryUsage::Upload);
                             auto mapped = staging.Mapped();
-                            if (mapped.size() < rgba_bytes) {
+                            if (mapped.size() < host_bytes) {
                                 return;
                             }
-                            Tegra::Texture::ASTC::Decompress(
-                                astc_src, w, h, slices, astc_bw, astc_bh,
+                            DecodeAstc(
+                                astc_src, w, h, slices, astc_bw, astc_bh, bc3,
                                 std::span<u8>(reinterpret_cast<u8*>(mapped.data()),
-                                              static_cast<std::size_t>(rgba_bytes)));
+                                              static_cast<std::size_t>(host_bytes)));
                             staging.Flush();
                             src_buffer = *staging;
                             src_offset = 0;
@@ -5965,6 +6028,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                 if (sx <= src_mw && sw <= src_mw - sx && sy <= src_mh &&
                                     sh <= src_mh - sy && dx <= dst_mw && dw <= dst_mw - dx &&
                                     dy <= dst_mh && dh <= dst_mh - dy) {
+                                    const bool same_size = sw == dw && sh == dh;
+                                    if ((IsAstc(dst.format) && IsBc3(dst.vk_format)) &&
+                                        (!same_size || src.vk_format != dst.vk_format ||
+                                         !CoversBc3Blocks(sx, sy, sw, sh, src_mw, src_mh) ||
+                                         !CoversBc3Blocks(dx, dy, dw, dh, dst_mw, dst_mh))) {
+                                        RecordUnsupportedCall("ASTC texture copied across BC3 blocks");
+                                        return;
+                                    }
                                     end_render_pass();
                                     if (src.packaged_size != 0) {
                                         UploadPackagedTexture(cmd, src, mem,
@@ -5982,7 +6053,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                         (dst.aspect & VK_IMAGE_ASPECT_DEPTH_BIT)
                                             ? VK_IMAGE_ASPECT_DEPTH_BIT
                                             : VK_IMAGE_ASPECT_COLOR_BIT;
-                                    if (sw == dw && sh == dh && src.vk_format == dst.vk_format &&
+                                    if (same_size && src.vk_format == dst.vk_format &&
                                         src_asp == dst_asp) {
                                         const VkImageCopy copy{
                                             .srcSubresource = {src_asp, t.src_mip, t.src_layer, 1},
@@ -6344,8 +6415,7 @@ VkFormat DirectNvnRuntime::ToVkFormat(Format fmt) {
         return VK_FORMAT_BC6H_SFLOAT_BLOCK;
     default: {
         const u32 raw = static_cast<u32>(fmt);
-        // Official NVN ASTC LDR formats: 114..127 (UNORM), 128..141 (SRGB).
-        // Desktop Vulkan GPUs without native ASTC use RGBA8 backing (software decode in Phase 6d).
+        // ASTC: decoded in software. TextureInitialize may store it as BC3 instead.
         if (raw >= 121U && raw <= 134U) {
             return VK_FORMAT_R8G8B8A8_UNORM;
         }

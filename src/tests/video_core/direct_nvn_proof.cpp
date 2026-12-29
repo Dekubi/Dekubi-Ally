@@ -641,6 +641,12 @@ TEST_CASE("Direct NVN copies texels the CPU tiled into the pool", "[direct_nvn][
 }
 
 TEST_CASE("Direct NVN software-decodes ASTC void-extent uploads", "[direct_nvn][astc]") {
+    const bool bc3 = GENERATE(false, true);
+    Settings::SetAstcRecompressionOverride(bc3 ? Settings::AstcRecompression::Bc3
+                                               : Settings::AstcRecompression::Uncompressed);
+    SCOPE_EXIT {
+        Settings::SetAstcRecompressionOverride(std::nullopt);
+    };
     HeadlessVulkanFixture vk;
     if (!vk.available) {
         WARN("Skipping Direct NVN ASTC test: no headless Vulkan device available");
@@ -669,11 +675,36 @@ TEST_CASE("Direct NVN software-decodes ASTC void-extent uploads", "[direct_nvn][
     s.Submit(s.EndCommands(kCmd));
     REQUIRE(s.runtime.Stats().direct_copies == 4);
 
+    if (bc3) {
+        // 7x6 texels: two 6x6 ASTC blocks become 2x2 BC3 blocks, and texel 3 starts no block.
+        REQUIRE(s.mem.WriteBytes(GuestSession::kPoolStorage + 0x10, block.data(), block.size()));
+        constexpr u64 kOdd = 0x2100'1000ULL;
+        s.InitTexture2D(kOdd, static_cast<Format>(125), 7, 6);
+        REQUIRE(s.mem.Write(kRegion, CopyRegion{0, 0, 0, 7, 6, 1}));
+        s.BeginCommands(kCmd);
+        s.Call("nvnCommandBufferCopyBufferToTexture", kCmd, pool_gpu, kOdd, 0, kRegion);
+        s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kOdd, 0, kRegion, pool_gpu + 0x600);
+        REQUIRE(s.mem.Write(kRegion, CopyRegion{3, 0, 0, 4, 4, 1}));
+        s.Call("nvnCommandBufferCopyBufferToTexture", kCmd, pool_gpu, kOdd, 0, kRegion);
+        s.Submit(s.EndCommands(kCmd));
+        CHECK(s.runtime.Stats().direct_copies == 6);
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x600, 64);
+        std::array<u32, 16> odd{};
+        REQUIRE(s.mem.ReadBytes(GuestSession::kPoolStorage + 0x600, odd.data(), sizeof(odd)));
+        CHECK((odd[2] & 0xFFFF) == 0xF81F); // the first block has no texels outside the image
+    }
+
     for (const u64 offset : {0x400ULL, 0x500ULL}) {
         s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, offset, 64);
         std::array<u32, 16> texels{};
         REQUIRE(s.mem.ReadBytes(GuestSession::kPoolStorage + offset, texels.data(),
                                 sizeof(texels)));
+        if (bc3) {
+            // One 4x4 block: alpha 255 and the color in 5:6:5.
+            CHECK((texels[0] & 0xFF) == 0xFF);
+            CHECK((texels[2] & 0xFFFF) == 0xF81F);
+            continue;
+        }
         for (const u32 texel : texels) {
             REQUIRE(texel == 0xFFFF00FFU);
         }
@@ -2750,4 +2781,96 @@ TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and p
     // Work that still waits for a signal must not keep the runtime from going away.
     s.Call("nvnEventSignal", kEvent, 0, 0);
     s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+}
+
+TEST_CASE("Direct NVN buffers are ranges of a pool: size, address and mapping",
+          "[direct_nvn][buffer]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN buffer range test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool(0x2800);
+    constexpr u64 kBuilder = 0x2100'0900ULL;
+    constexpr u64 kBuffer = 0x2100'0A00ULL;
+    constexpr u64 kOffset = 0x1400;
+    constexpr u64 kSize = 0x800;
+    s.Call("nvnBufferBuilderSetDefaults", kBuilder);
+    s.Call("nvnBufferBuilderSetDevice", kBuilder, GuestSession::kDevice);
+    s.Call("nvnBufferBuilderSetStorage", kBuilder, GuestSession::kPool, kOffset, kSize);
+    REQUIRE(s.Call("nvnBufferInitialize", kBuffer, kBuilder) == NVN_TRUE);
+    REQUIRE(s.Call("nvnBufferGetSize", kBuffer) == kSize);
+    REQUIRE(s.Call("nvnBufferGetMemoryPool", kBuffer) == GuestSession::kPool);
+    REQUIRE(s.Call("nvnBufferGetMemoryOffset", kBuffer) == kOffset);
+    REQUIRE(s.Call("nvnBufferGetAddress", kBuffer) == pool_gpu + kOffset);
+    REQUIRE(s.Call("nvnBufferMap", kBuffer) == GuestSession::kPoolStorage + kOffset);
+}
+
+TEST_CASE("Direct NVN copies pool bytes 0x400 to 0x1400 between buffers, flushed and read back",
+          "[direct_nvn][buffer]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN buffer copy test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    constexpr u64 kSrcOff = 0x400;
+    constexpr u64 kDstOff = 0x1400;
+    constexpr u64 kBytes = 0x1000;
+    constexpr u64 kPoolBytes = 0x2800;
+    constexpr u64 kBuilder = 0x2100'0900ULL;
+    constexpr u64 kSrc = 0x2100'0A00ULL;
+    constexpr u64 kDst = 0x2100'0B00ULL;
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    constexpr u8 kPreset = 0x5A;
+    const u64 pool_gpu = s.InitPool(kPoolBytes);
+    const auto make_buffer = [&](u64 buffer, u64 offset) {
+        s.Call("nvnBufferBuilderSetDefaults", kBuilder);
+        s.Call("nvnBufferBuilderSetDevice", kBuilder, GuestSession::kDevice);
+        s.Call("nvnBufferBuilderSetStorage", kBuilder, GuestSession::kPool, offset, kBytes);
+        REQUIRE(s.Call("nvnBufferInitialize", buffer, kBuilder) == NVN_TRUE);
+    };
+    make_buffer(kSrc, kSrcOff);
+    make_buffer(kDst, kDstOff);
+
+    std::vector<u8> pattern(kBytes);
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        pattern[i] = static_cast<u8>(i * 7U + (i >> 8) * 31U + 3U);
+    }
+    const std::vector<u8> preset(kPoolBytes, kPreset);
+    REQUIRE(s.mem.WriteBytes(GuestSession::kPoolStorage, preset.data(), preset.size()));
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0, kPoolBytes);
+    REQUIRE(s.mem.WriteBytes(GuestSession::kPoolStorage + kSrcOff, pattern.data(), kBytes));
+    s.Call("nvnBufferFlushMappedRange", kSrc, 0, kBytes);
+
+    const u64 src_gpu = s.Call("nvnBufferGetAddress", kSrc);
+    const u64 dst_gpu = s.Call("nvnBufferGetAddress", kDst);
+    REQUIRE(src_gpu == pool_gpu + kSrcOff);
+    REQUIRE(dst_gpu == pool_gpu + kDstOff);
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferCopyBufferToBuffer", kCmd, src_gpu, dst_gpu, kBytes, 0);
+    s.Submit(s.EndCommands(kCmd));
+
+    // The destination buffer alone first, so a wrong offset cannot hide behind the whole pool.
+    s.Call("nvnBufferInvalidateMappedRange", kDst, 0, kBytes);
+    std::vector<u8> read(kBytes);
+    REQUIRE(s.mem.ReadBytes(GuestSession::kPoolStorage + kDstOff, read.data(), kBytes));
+    CHECK(read == pattern);
+
+    // Then the whole pool: the source and destination are the pattern, the rest keeps the preset.
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0, kPoolBytes);
+    std::vector<u8> pool(kPoolBytes);
+    REQUIRE(s.mem.ReadBytes(GuestSession::kPoolStorage, pool.data(), pool.size()));
+    std::size_t wrong = 0;
+    for (std::size_t at = 0; at < pool.size(); ++at) {
+        u8 want = kPreset;
+        if (at >= kSrcOff && at < kSrcOff + kBytes) {
+            want = pattern[at - kSrcOff];
+        } else if (at >= kDstOff && at < kDstOff + kBytes) {
+            want = pattern[at - kDstOff];
+        }
+        wrong += pool[at] != want ? 1U : 0U;
+    }
+    CHECK(wrong == 0);
 }
