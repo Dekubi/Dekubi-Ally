@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/alignment.h"
 #include "common/common_types.h"
@@ -352,6 +353,21 @@ struct GuestSession {
         const u64 handle = Call("nvnCommandBufferEndRecording", cmd);
         REQUIRE(handle != 0);
         return handle;
+    }
+
+    /// Pages must exist before: the memory adds them on the first write, which is not thread-safe.
+    void StartReplayThread() {
+        struct View final : GuestMemoryView {
+            explicit View(SyntheticGuestMemory& memory) : mem{memory} {}
+            bool ReadBytes(u64 vaddr, void* dst, std::size_t size) const override {
+                return mem.ReadBytes(vaddr, dst, size);
+            }
+            bool WriteBytes(u64 vaddr, const void* src, std::size_t size) override {
+                return mem.WriteBytes(vaddr, src, size);
+            }
+            SyntheticGuestMemory& mem;
+        };
+        runtime.StartReplayThread(std::make_unique<View>(mem));
     }
 
     void Submit(u64 handle) {
@@ -926,6 +942,64 @@ TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_
     REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x400, center));
     REQUIRE(center == 0xFFFFFFFFU);
 
+    // A long submission reaches the GPU in parts. Memory the later part uses for the first time must
+    // not undo what the GPU wrote there in the first part.
+    constexpr u64 kRawBuilder = 0x2100'1900ULL;
+    constexpr u64 kRawPool = 0x2100'1A00ULL;
+    constexpr u64 kRawStorage = 0x3100'0000ULL;
+    const std::vector<u8> zero(GuestSession::kPoolSize);
+    s.mem.WriteBytes(kRawStorage, zero.data(), zero.size());
+    s.Call("nvnMemoryPoolBuilderSetDefaults", kRawBuilder);
+    s.Call("nvnMemoryPoolBuilderSetDevice", kRawBuilder, GuestSession::kDevice);
+    s.Call("nvnMemoryPoolBuilderSetStorage", kRawBuilder, kRawStorage, zero.size());
+    s.Call("nvnMemoryPoolBuilderSetFlags", kRawBuilder,
+           static_cast<u32>(MemoryPoolFlags::CpuUncached) |
+               static_cast<u32>(MemoryPoolFlags::GpuCached));
+    REQUIRE(s.Call("nvnMemoryPoolInitialize", kRawPool, kRawBuilder) == NVN_TRUE);
+    const u64 raw_gpu = s.Call("nvnMemoryPoolGetBufferAddress", kRawPool);
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferClearBuffer", kCmd, raw_gpu + 0x100, 4, 7);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kTargets, 0, 0, 0);
+    s.Call("nvnCommandBufferSetViewport", kCmd, 0, 0, 64, 64);
+    s.Call("nvnCommandBufferSetScissor", kCmd, 0, 0, 64, 64);
+    s.Call("nvnCommandBufferBindVertexAttribState", kCmd, attribs.size(), kAttribs);
+    s.Call("nvnCommandBufferBindVertexStreamState", kCmd, 1, kStream);
+    s.Call("nvnCommandBufferBindVertexBuffer", kCmd, 0, pool_gpu, 3 * sizeof(Vertex));
+    s.Call("nvnCommandBufferBindProgram", kCmd, kGoodProgram,
+           static_cast<u32>(ShaderStageBits::AllGraphics));
+    const auto draw = [&](u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            s.Call("nvnCommandBufferDrawArrays", kCmd, kTriangles, 0, 3);
+        }
+    };
+    // Every draw keeps the white of the first part.
+    s.Call("nvnBlendStateSetBlendTarget", kBlend, 0);
+    s.Call("nvnBlendStateSetBlendFunc", kBlend, static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::One), static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::One));
+    s.Call("nvnCommandBufferBindBlendState", kCmd, kBlend);
+    s.Call("nvnCommandBufferBindColorState", kCmd, kColor);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kWhite, 0xF);
+    draw(150);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kTargets, 0, 0, 0);
+    draw(2000); // time for the GPU to finish the first part
+    s.Call("nvnCommandBufferBindVertexBuffer", kCmd, 0, raw_gpu, 0x200);
+    draw(1);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kTarget, 0, kCenter, pool_gpu + 0x404);
+    const u64 submits = s.runtime.Stats().direct_submits;
+    s.Submit(s.EndCommands(kCmd));
+    REQUIRE(s.runtime.Stats().direct_submits == submits + 2);
+    REQUIRE(s.runtime.Stats().direct_draws == 1 + 150 + 2000 + 1);
+    s.Call("nvnMemoryPoolInvalidateMappedRange", kRawPool, 0x100, 4);
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x404, 4);
+    u32 written = 0;
+    REQUIRE(s.mem.Read(kRawStorage + 0x100, written));
+    REQUIRE(written == 7);
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x404, center));
+    REQUIRE(center == 0xFFFFFFFFU);
+    s.Call("nvnMemoryPoolFinalize", kRawPool);
+    const u64 draws = s.runtime.Stats().direct_draws;
+
     // Switch 2 keeps the stages and translates again at the first draw.
     Settings::SetCurrentProgramIsSwitch2(true);
     REQUIRE(s.Call("nvnProgramSetShaders", kBadProgram, 1, kBadStage) == NVN_TRUE);
@@ -937,7 +1011,7 @@ TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_
     s.Call("nvnCommandBufferDrawArrays", kRetryCmd, kTriangles, 0, 3);
     s.Submit(s.EndCommands(kRetryCmd));
     REQUIRE(s.runtime.Stats().unsupported_calls == 3);
-    REQUIRE(s.runtime.Stats().direct_draws == 1);
+    REQUIRE(s.runtime.Stats().direct_draws == draws);
 }
 
 TEST_CASE("Direct NVN takes large ranges of a cached pool only when flushed", "[direct_nvn][abi]") {
@@ -2440,6 +2514,9 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
     const std::vector<u8> zero(kPageSize * (kThreads + 1));
     s.mem.WriteBytes(kArea, zero.data(), zero.size());
     s.mem.WriteBytes(GuestSession::kPoolStorage, zero.data(), kPoolSize);
+    if (GENERATE(false, true)) {
+        s.StartReplayThread();
+    }
 
     TrampolineTable table{0x1300'0000ULL};
     GuestAbiDispatcher dispatcher{table};
@@ -2487,6 +2564,13 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
                 wrong += handle == 0;
                 handles[t][round] = handle;
                 call(ProcId::BufferFinalize, buffer);
+                // A read back that a replay has just recorded must not bring older bytes back.
+                s.mem.Write(GuestSession::kPoolStorage + offset + 0xF00, round + 1);
+                call(ProcId::MemoryPoolFlushMappedRange, GuestSession::kPool, offset + 0xF00, 4);
+                call(ProcId::MemoryPoolInvalidateMappedRange, GuestSession::kPool, offset + 0xF00, 4);
+                u32 kept = 0;
+                s.mem.Read(GuestSession::kPoolStorage + offset + 0xF00, kept);
+                wrong += kept != round + 1;
             }
             --running;
         });
@@ -2534,4 +2618,136 @@ TEST_CASE("Direct NVN records on several threads while another submits", "[direc
             REQUIRE(values[round] == round + 1);
         }
     }
+}
+
+TEST_CASE("Direct NVN replay thread keeps the order of submissions, fences and presents",
+          "[direct_nvn][threads]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN replay thread test: no headless Vulkan device available");
+        return;
+    }
+    constexpr u64 kEventBuilder = 0x2100'0700ULL;
+    constexpr u64 kEvent = 0x2100'0800ULL;
+    constexpr u64 kCmd = 0x2100'0900ULL;
+    constexpr u64 kSync = 0x2100'0A00ULL;
+    constexpr u64 kOther = 0x2100'0B00ULL;
+    constexpr u64 kTexture = 0x2100'0E00ULL;
+    constexpr u64 kWindowBuilder = 0x2100'0F00ULL;
+    constexpr u64 kWindow = 0x2100'1000ULL;
+    constexpr u64 kList = 0x2100'1100ULL;
+    constexpr u64 kIndex = 0x2100'1200ULL;
+    constexpr u64 kReport = 0x900;
+    const auto ok = [](u64 result) {
+        return result == static_cast<u64>(SyncWaitResult::AlreadySignaled) ||
+               result == static_cast<u64>(SyncWaitResult::ConditionSatisfied);
+    };
+    std::atomic<u32> presents = 0;
+    std::atomic<u32> report_at_present = 0;
+    GuestSession s{vk};
+    const std::vector<u8> zero(SyntheticGuestMemory::kPageSize);
+    for (const u64 page : {0x2100'1000ULL, 0x2400'0000ULL, GuestSession::kPoolStorage}) {
+        s.mem.WriteBytes(page, zero.data(), zero.size());
+    }
+    const u64 pool_gpu = s.InitPool();
+    const auto report = [&] {
+        u32 value = 0;
+        s.mem.Read(GuestSession::kPoolStorage + kReport, value);
+        return value;
+    };
+    s.Call("nvnEventBuilderSetDefaults", kEventBuilder);
+    s.Call("nvnEventBuilderSetStorage", kEventBuilder, GuestSession::kPool, 0x800);
+    REQUIRE(s.Call("nvnEventInitialize", kEvent, kEventBuilder) == NVN_TRUE);
+    REQUIRE(s.Call("nvnSyncInitialize", kSync, GuestSession::kDevice) == NVN_TRUE);
+    s.InitTexture2D(kTexture, Format::RGBA8, 32, 16);
+    s.mem.Write(kList, kTexture);
+    s.Call("nvnWindowBuilderSetDefaults", kWindowBuilder);
+    s.Call("nvnWindowBuilderSetDevice", kWindowBuilder, GuestSession::kDevice);
+    s.Call("nvnWindowBuilderSetTextures", kWindowBuilder, 1, kList);
+    REQUIRE(s.Call("nvnWindowInitialize", kWindow, kWindowBuilder) == NVN_TRUE);
+    std::mutex queue_mutex;
+    s.runtime.SetQueueSubmitMutex(&queue_mutex);
+    s.runtime.SetPresentCallback([&](VkImage, VkImageView, VkFormat, u32, u32) {
+        report_at_present = report();
+        ++presents;
+        if (presents == 3) {
+            throw std::runtime_error{"a failed present must not stop the replay thread"};
+        }
+    });
+    s.StartReplayThread();
+
+    for (u32 round = 1; round <= 40; ++round) {
+        s.Call("nvnEventSignal", kEvent, 0, 0);
+        s.BeginCommands(kCmd);
+        s.Call("nvnCommandBufferWaitEvent", kCmd, kEvent, 0, 1);
+        s.Call("nvnCommandBufferReportValue", kCmd, round, pool_gpu + kReport);
+        s.Call("nvnCommandBufferClearBuffer", kCmd, pool_gpu + 0x100, 4, round);
+        s.mem.Write(GuestSession::kHandles, s.EndCommands(kCmd));
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+        // The sync was signaled in the last round, which must not count.
+        s.Call("nvnQueueFenceSync", GuestSession::kQueue, kSync);
+        CHECK(s.Call("nvnSyncWait", kSync, 0) == static_cast<u64>(SyncWaitResult::TimeoutExpired));
+        // Neither a flush nor a call that stops the replay waits for the signal.
+        s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0x200, 4);
+        REQUIRE(s.Call("nvnSyncInitialize", kOther, GuestSession::kDevice) == NVN_TRUE);
+        s.Call("nvnSyncFinalize", kOther);
+        CHECK(report() == round - 1);
+        CHECK(s.Call("nvnEventGetValue", kEvent) == 0);
+        s.Call("nvnEventSignal", kEvent, 0, 1);
+        CHECK(s.Call("nvnEventGetValue", kEvent) == 1);
+        s.Call("nvnQueuePresentTexture", GuestSession::kQueue, kWindow, 0);
+        CHECK(ok(s.Call("nvnSyncWait", kSync, NVN_WAIT_TIMEOUT_MAXIMUM)));
+        CHECK(report() == round);
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x100, 4);
+        u32 cleared = 0;
+        s.mem.Read(GuestSession::kPoolStorage + 0x100, cleared);
+        CHECK(cleared == round);
+        // The image comes back only when its present has run, after the submission before it.
+        s.Call("nvnWindowAcquireTexture", kWindow, kSync, kIndex);
+        CHECK(presents == round);
+        CHECK(report_at_present == round);
+    }
+
+    // A thread waiting for one fence must not run later work before its signal, even when the first
+    // signal and the later submission come during the wait.
+    constexpr u64 kLater = 0x2100'1300ULL;
+    s.Call("nvnEventBuilderSetStorage", kEventBuilder, GuestSession::kPool, 0x804);
+    REQUIRE(s.Call("nvnEventInitialize", kLater, kEventBuilder) == NVN_TRUE);
+    const auto list = [&](u64 event, u64 address, u32 value) {
+        s.BeginCommands(kCmd);
+        s.Call("nvnCommandBufferWaitEvent", kCmd, event, 0, 1);
+        s.Call("nvnCommandBufferReportValue", kCmd, value, pool_gpu + address);
+        return s.EndCommands(kCmd);
+    };
+    std::atomic<u32> failed = 0;
+    u32 kept = 0;
+    for (u32 round = 1; round <= 200; ++round) {
+        s.Call("nvnEventSignal", kEvent, 0, 0);
+        s.Call("nvnEventSignal", kLater, 0, 0);
+        const u64 first = list(kEvent, kReport, 1000 + round);
+        const u64 second = list(kLater, kReport + 0x10, round);
+        s.mem.Write(GuestSession::kHandles, first);
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+        s.Call("nvnQueueFenceSync", GuestSession::kQueue, kSync);
+        s.mem.Write(GuestSession::kHandles, second);
+        std::thread waiting{[&] {
+            failed += !ok(static_cast<u64>(
+                s.runtime.SyncWait(kSync, NVN_WAIT_TIMEOUT_MAXIMUM, s.mem)));
+        }};
+        s.Call("nvnEventSignal", kEvent, 0, 1);
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+        waiting.join();
+        u32 later = 0;
+        s.mem.Read(GuestSession::kPoolStorage + kReport + 0x10, later);
+        kept += later == round - 1;
+        s.Call("nvnEventSignal", kLater, 0, 1);
+        s.Call("nvnQueueFinish", GuestSession::kQueue);
+        CHECK(report() == 1000 + round);
+    }
+    CHECK(failed == 0);
+    CHECK(kept == 200);
+
+    // Work that still waits for a signal must not keep the runtime from going away.
+    s.Call("nvnEventSignal", kEvent, 0, 0);
+    s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
 }

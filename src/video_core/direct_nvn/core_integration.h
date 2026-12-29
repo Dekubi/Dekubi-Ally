@@ -79,6 +79,7 @@ public:
 private:
     u64 m_bootstrap_vaddr = 0;
     u64 m_bootstrap_internal_vaddr = 0;
+    std::once_flag m_replay_started;
     DirectNvnRuntime m_runtime;
     TrampolineTable m_table;
     GuestAbiDispatcher m_dispatcher;

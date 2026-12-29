@@ -83,6 +83,11 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `d31ec4f21`: 22 cases, 55814 assertions pass, normally and once under the validation layer (same two messages). New tests: the order of
+  submissions, fences and presents with the replay thread; a long submission in parts. Without the fix that copies each byte once, the
+  second one reads 0 instead of 7 in 3 of 3 runs. Not covered: a race in `SyncWait` found by review. Taking its fix out does not fail the test.
+  Walks with camera and pause menu: Kakariko 4,140 frames, a Castle Town shop 6,660, no crash, same three known log errors, no
+  submission ran before its CPU signal. Link still turns solid red at times in Kakariko, as in older builds.
 - `68bf77a60`: 21 cases, 6724 assertions pass, normally and once under the validation layer (same two messages). New test: four threads
   record while a fifth submits. With one of the new locks taken out it crashed in 3 of 3 runs. It runs without a race detector.
   Walks: Kakariko 6,300 frames, a Castle Town shop 5,280 twice, no crash, same three known log errors.

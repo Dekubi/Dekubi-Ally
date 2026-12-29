@@ -16,7 +16,9 @@
 #include "common/cityhash.h"
 #include "common/div_ceil.h"
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/thread.h"
 #include "video_core/direct_nvn/shader_translator.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/textures/astc.h"
@@ -317,6 +319,7 @@ DirectNvnRuntime::DirectNvnRuntime(const Vulkan::Device& device,
 }
 
 DirectNvnRuntime::~DirectNvnRuntime() {
+    m_replay_thread = {}; // stops and joins it
     std::scoped_lock lock{m_mutex};
     for (auto& q : m_queues) {
         if (q.alive) {
@@ -325,6 +328,55 @@ DirectNvnRuntime::~DirectNvnRuntime() {
     }
     m_device.GetLogical().WaitIdle();
     ReclaimDeferredResources(~u64{0});
+}
+
+void DirectNvnRuntime::StartReplayThread(std::unique_ptr<GuestMemoryView> memory) {
+    m_replay_memory = std::move(memory);
+    m_replay_thread = std::jthread([this](std::stop_token stop) { ReplayLoop(stop); });
+}
+
+void DirectNvnRuntime::ReplayLoop(std::stop_token stop) {
+    Common::SetCurrentThreadName("DirectNvnReplay");
+    std::unique_lock lock{m_work_mutex};
+    while (m_work_changed.wait(lock, stop, [this] {
+        return m_replay_owner == std::thread::id{} && !m_held_work.empty() &&
+               !FrontWaitsForCpu(*m_replay_memory);
+    })) {
+        m_replay_owner = std::this_thread::get_id();
+        lock.unlock();
+        // One failed submission must not end the thread: the game waits for the work behind it.
+        try {
+            std::scoped_lock runtime_lock{m_mutex};
+            RunHeldWork(false, *m_replay_memory);
+        } catch (const std::exception& ex) {
+            LOG_CRITICAL(Render_Vulkan, "DirectNVN: replay failed: {}", ex.what());
+        }
+        lock.lock();
+        m_replay_owner = {};
+        m_work_changed.notify_all();
+    }
+}
+
+DirectNvnRuntime::ReplayOwner::ReplayOwner(DirectNvnRuntime& runtime, const GuestMemoryView& mem)
+    : m_runtime{runtime}, m_lock{runtime.m_mutex, std::defer_lock} {
+    if (runtime.m_replay_thread.joinable()) {
+        std::unique_lock lock{runtime.m_work_mutex};
+        if (runtime.m_replay_owner != std::this_thread::get_id()) {
+            runtime.m_work_changed.wait(lock, [&] { return runtime.IsReplayIdle(mem); });
+            runtime.m_replay_owner = std::this_thread::get_id();
+            m_owns = true;
+        }
+    }
+    m_lock.lock();
+}
+
+DirectNvnRuntime::ReplayOwner::~ReplayOwner() {
+    m_lock.unlock();
+    if (m_owns) {
+        std::scoped_lock lock{m_runtime.m_work_mutex};
+        m_runtime.m_replay_owner = {};
+        m_runtime.m_work_changed.notify_all();
+    }
 }
 
 DirectNvnRuntime::OwnedCommandBuffer DirectNvnRuntime::AllocateCommandBuffer() {
@@ -867,6 +919,7 @@ bool DirectNvnRuntime::QueueInitialize(u64 queue_vaddr, const QueueBuilderPod& b
     if (builder.device_vaddr != 0 && !device) {
         return false;
     }
+    std::scoped_lock lock{m_flight_mutex};
     const u32 id = AllocateSlot(m_queues, m_next_generation);
     auto& entry = m_queues[id - 1];
     entry.device_id = device ? device->id : 0;
@@ -884,19 +937,21 @@ void DirectNvnRuntime::QueueFinalize(u64 queue_vaddr, GuestMemoryView& mem) {
     auto& q = m_queues[hdr->id - 1];
     if (q.alive && q.generation == hdr->generation) {
         WaitQueueTick(q, q.last_submitted_tick);
+        std::scoped_lock lock{m_flight_mutex};
         q.alive = false;
         ClearHeader(queue_vaddr, mem);
     }
 }
 
 u64 DirectNvnRuntime::SafeCompletedTick() const noexcept {
-    u64 safe = m_global_submitted_tick;
+    std::scoped_lock lock{m_flight_mutex};
+    u64 safe = m_recording_tick != 0 ? m_recording_tick - 1 : m_global_submitted_tick;
     for (const auto& q : m_queues) {
         if (!q.alive) {
             continue;
         }
         for (const auto& batch : q.in_flight) {
-            if (batch.tick > 0) {
+            if (batch.tick > 0 && !batch.done) {
                 safe = std::min(safe, batch.tick - 1);
             }
         }
@@ -904,64 +959,87 @@ u64 DirectNvnRuntime::SafeCompletedTick() const noexcept {
     return safe;
 }
 
-void DirectNvnRuntime::PollQueueCompletions(QueueEntry& queue) {
-    auto it = queue.in_flight.begin();
-    while (it != queue.in_flight.end()) {
-        if (it->fence.GetStatus() == VK_SUCCESS) {
-            queue.completed_tick = std::max(queue.completed_tick, it->tick);
-            it = queue.in_flight.erase(it);
-        } else {
-            ++it;
+u64 DirectNvnRuntime::BeginTick() {
+    std::scoped_lock lock{m_flight_mutex};
+    return m_recording_tick = ++m_global_submitted_tick;
+}
+
+void DirectNvnRuntime::AddInFlight(QueueEntry& queue, SubmittedBatch batch) {
+    std::scoped_lock lock{m_flight_mutex};
+    queue.last_submitted_tick = batch.tick;
+    queue.in_flight.push_back(std::move(batch));
+    m_recording_tick = 0;
+}
+
+void DirectNvnRuntime::AbandonTick() noexcept {
+    std::scoped_lock lock{m_flight_mutex};
+    m_recording_tick = 0;
+}
+
+void DirectNvnRuntime::NoteCompletions() {
+    std::scoped_lock lock{m_flight_mutex};
+    for (auto& queue : m_queues) {
+        for (auto& batch : queue.in_flight) {
+            if (!batch.done && batch.fence->GetStatus() == VK_SUCCESS) {
+                batch.done = true;
+                queue.completed_tick = std::max(queue.completed_tick, batch.tick);
+            }
         }
     }
+}
+
+void DirectNvnRuntime::PollQueueCompletions(QueueEntry& queue) {
+    std::scoped_lock runtime_lock{m_mutex}; // an invalidate may use the command pool
+    NoteCompletions();
+    {
+        std::scoped_lock lock{m_flight_mutex};
+        std::erase_if(queue.in_flight, [](const SubmittedBatch& batch) { return batch.done; });
+    }
     ReclaimDeferredResources(SafeCompletedTick());
+}
+
+bool DirectNvnRuntime::WaitForTick(u32 queue_id, u64 target_tick, u64 timeout_ns) {
+    const auto start = std::chrono::steady_clock::now();
+    while (true) {
+        std::shared_ptr<vk::Fence> fence;
+        {
+            std::scoped_lock lock{m_flight_mutex};
+            auto& in_flight = m_queues[queue_id - 1].in_flight;
+            const auto it = std::ranges::find_if(in_flight, [&](const SubmittedBatch& batch) {
+                return !batch.done && batch.tick <= target_tick;
+            });
+            if (it == in_flight.end()) {
+                return true;
+            }
+            fence = it->fence;
+        }
+        u64 left = timeout_ns;
+        if (timeout_ns != (std::numeric_limits<u64>::max)()) {
+            const auto spent = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::steady_clock::now() - start)
+                                                    .count());
+            left = timeout_ns - std::min(timeout_ns, spent);
+        }
+        if (fence->Wait(left) == VK_TIMEOUT) {
+            return false;
+        }
+        std::scoped_lock lock{m_flight_mutex};
+        auto& queue = m_queues[queue_id - 1];
+        for (auto& batch : queue.in_flight) {
+            if (batch.fence == fence) {
+                batch.done = true;
+                queue.completed_tick = std::max(queue.completed_tick, batch.tick);
+            }
+        }
+    }
 }
 
 void DirectNvnRuntime::WaitQueueTick(QueueEntry& queue, u64 target_tick) {
-    if (target_tick == 0) {
-        return;
+    if (target_tick != 0) {
+        WaitForTick(static_cast<u32>(&queue - m_queues.data()) + 1, target_tick,
+                    (std::numeric_limits<u64>::max)());
+        PollQueueCompletions(queue);
     }
-    auto it = queue.in_flight.begin();
-    while (it != queue.in_flight.end()) {
-        if (it->tick <= target_tick) {
-            it->fence.Wait();
-            queue.completed_tick = std::max(queue.completed_tick, it->tick);
-            it = queue.in_flight.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    ReclaimDeferredResources(SafeCompletedTick());
-}
-
-bool DirectNvnRuntime::WaitQueueTickTimed(QueueEntry& queue, u64 target_tick, u64 timeout_ns) {
-    if (target_tick == 0) {
-        return true;
-    }
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout_ns);
-    auto it = queue.in_flight.begin();
-    while (it != queue.in_flight.end()) {
-        if (it->tick <= target_tick) {
-            const auto now = std::chrono::steady_clock::now();
-            const u64 rem_ns = now < deadline
-                                   ? static_cast<u64>(
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                             deadline - now)
-                                             .count())
-                                   : 0ULL;
-            const VkResult res = it->fence.Wait(rem_ns);
-            if (res == VK_TIMEOUT) {
-                return false;
-            }
-            queue.completed_tick = std::max(queue.completed_tick, it->tick);
-            it = queue.in_flight.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    ReclaimDeferredResources(SafeCompletedTick());
-    return true;
 }
 
 void DirectNvnRuntime::ReclaimDeferredResources(u64 completed_tick) {
@@ -971,6 +1049,10 @@ void DirectNvnRuntime::ReclaimDeferredResources(u64 completed_tick) {
 }
 
 void DirectNvnRuntime::QueueFlush(u64 queue_vaddr, const GuestMemoryView& mem) {
+    if (m_replay_thread.joinable()) {
+        return; // each submission polls
+    }
+    const ReplayOwner owner{*this, mem};
     const auto hdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     if (!hdr || hdr->id > m_queues.size()) {
         return;
@@ -983,6 +1065,7 @@ void DirectNvnRuntime::QueueFlush(u64 queue_vaddr, const GuestMemoryView& mem) {
 }
 
 void DirectNvnRuntime::QueueFinish(u64 queue_vaddr, GuestMemoryView& mem) {
+    const ReplayOwner owner{*this, mem};
     RunHeldWork(true, mem);
     const auto hdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     if (!hdr || hdr->id > m_queues.size()) {
@@ -999,11 +1082,13 @@ bool DirectNvnRuntime::SyncInitialize(u64 sync_vaddr, u64 device_vaddr, GuestMem
     if (device_vaddr != 0 && !ReadAndVerifyHeader(device_vaddr, Magic::Device, mem)) {
         return false;
     }
+    std::scoped_lock lock{m_work_mutex};
     const u32 id = AllocateSlot(m_syncs, m_next_generation);
     return WriteHeader(sync_vaddr, Magic::Sync, id, m_syncs[id - 1].generation, mem);
 }
 
 void DirectNvnRuntime::SyncFinalize(u64 sync_vaddr, GuestMemoryView& mem) {
+    std::scoped_lock lock{m_work_mutex};
     const auto hdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem);
     if (!hdr || hdr->id > m_syncs.size()) {
         return;
@@ -1019,11 +1104,9 @@ void DirectNvnRuntime::SyncFinalize(u64 sync_vaddr, GuestMemoryView& mem) {
 
 void DirectNvnRuntime::QueueFenceSync(u64 queue_vaddr, u64 sync_vaddr, SyncCondition, u32,
                                       GuestMemoryView& mem) {
-    if (!m_held_work.empty()) {
-        m_held_work.push_back({queue_vaddr, {}, sync_vaddr});
-        return;
+    if (sync_vaddr != 0) {
+        AddWork({.queue_vaddr = queue_vaddr, .sync_vaddr = sync_vaddr}, false, mem);
     }
-    ExecuteFenceSync(queue_vaddr, sync_vaddr, mem);
 }
 
 void DirectNvnRuntime::ExecuteFenceSync(u64 queue_vaddr, u64 sync_vaddr,
@@ -1068,44 +1151,77 @@ bool DirectNvnRuntime::QueueWaitSync(u64 queue_vaddr, u64 sync_vaddr, const Gues
 }
 
 SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestMemoryView& mem) {
-    if (std::ranges::any_of(m_held_work, [&](const HeldWork& work) {
+    const auto start = std::chrono::steady_clock::now();
+    const bool forever = timeout_ns == NVN_WAIT_TIMEOUT_MAXIMUM;
+    const auto left = [&] {
+        const auto spent = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start);
+        return timeout_ns - std::min(timeout_ns, static_cast<u64>(spent.count()));
+    };
+    std::unique_lock lock{m_work_mutex};
+    // Until its fence has run, the sync still holds the result of its last use.
+    const auto queued = [&] {
+        return std::ranges::any_of(m_held_work, [&](const HeldWork& work) {
             return work.sync_vaddr == sync_vaddr;
-        })) {
+        });
+    };
+    if (queued()) {
         if (timeout_ns == 0) {
             return SyncWaitResult::TimeoutExpired;
         }
-        // shortcut: this thread cannot sleep until another one signals the event, so the work runs
-        // now. Upgrade when a game waits for a fence before it signals the event (see the log).
-        RunHeldWork(true, mem, sync_vaddr);
+        const auto ready = [&] { return !queued() || IsReplayIdle(mem); };
+        if (!m_replay_thread.joinable()) {
+            // Only a signal is missing, and nothing else would run the work.
+        } else if (forever) {
+            m_work_changed.wait(lock, ready);
+        } else {
+            // A day is longer than any wait, and does not overflow the clock.
+            constexpr u64 kDay = 86'400'000'000'000ULL;
+            if (!m_work_changed.wait_for(lock, std::chrono::nanoseconds{std::min(timeout_ns, kDay)},
+                                         ready)) {
+                return SyncWaitResult::TimeoutExpired;
+            }
+        }
+        if (queued()) {
+            // shortcut: the work runs now, before the signal it waits for. Upgrade when a game waits
+            // for a fence before it signals the event (see the log).
+            lock.unlock();
+            const ReplayOwner owner{*this, mem};
+            lock.lock();
+            // Its signal may have come meanwhile, and what is queued now may be later work.
+            if (queued()) {
+                lock.unlock();
+                RunHeldWork(true, mem, sync_vaddr);
+                lock.lock();
+            }
+        }
     }
     const auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem);
     if (!shdr || shdr->id > m_syncs.size()) {
         return SyncWaitResult::Failed;
     }
-    const auto& s = m_syncs[shdr->id - 1];
+    const SyncEntry s = m_syncs[shdr->id - 1];
+    lock.unlock();
     if (!s.alive || s.generation != shdr->generation || !s.signaled) {
         return SyncWaitResult::Failed;
     }
-    if (s.queue_id == 0 || s.queue_id > m_queues.size() || s.tick == 0) {
-        return SyncWaitResult::AlreadySignaled;
+    {
+        std::scoped_lock flight{m_flight_mutex};
+        if (s.queue_id == 0 || s.queue_id > m_queues.size() || s.tick == 0 ||
+            !m_queues[s.queue_id - 1].alive ||
+            m_queues[s.queue_id - 1].generation != s.queue_generation) {
+            return SyncWaitResult::AlreadySignaled;
+        }
     }
-    auto& q = m_queues[s.queue_id - 1];
-    if (!q.alive || q.generation != s.queue_generation) {
-        return SyncWaitResult::AlreadySignaled;
-    }
-    PollQueueCompletions(q);
-    if (q.completed_tick >= s.tick) {
+    if (WaitForTick(s.queue_id, s.tick, 0)) {
         return SyncWaitResult::AlreadySignaled;
     }
     if (timeout_ns == 0) {
         return SyncWaitResult::TimeoutExpired;
     }
-    if (timeout_ns == NVN_WAIT_TIMEOUT_MAXIMUM) {
-        WaitQueueTick(q, s.tick);
-        return SyncWaitResult::ConditionSatisfied;
-    }
-    return WaitQueueTickTimed(q, s.tick, timeout_ns) ? SyncWaitResult::ConditionSatisfied
-                                                     : SyncWaitResult::TimeoutExpired;
+    return WaitForTick(s.queue_id, s.tick, forever ? timeout_ns : left())
+               ? SyncWaitResult::ConditionSatisfied
+               : SyncWaitResult::TimeoutExpired;
 }
 
 // --- Memory Pools & Buffers ---
@@ -1116,6 +1232,7 @@ bool DirectNvnRuntime::MemoryPoolInitialize(u64 pool_vaddr, const MemoryPoolBuil
     if (builder.size == 0 || builder.size > kMaxPoolSize) {
         return false;
     }
+    std::unique_lock pools{m_pools_mutex};
     const u32 id = AllocateSlot(m_pools, m_next_generation);
     auto& pool = m_pools[id - 1];
     pool.guest_vaddr = builder.storage_vaddr;
@@ -1157,6 +1274,7 @@ void DirectNvnRuntime::EnsurePoolBuffer(MemoryPoolEntry& pool, const GuestMemory
     if (pool.vk_buffer) {
         return;
     }
+    std::scoped_lock contents{ContentsLock(pool)};
     // Video memory even when the CPU writes it: shaders are several times slower on system memory.
     const Vulkan::MemoryUsage usage =
         pool.host_visible ? Vulkan::MemoryUsage::Stream : Vulkan::MemoryUsage::DeviceLocal;
@@ -1258,6 +1376,7 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
     if (!pool.alive || pool.generation != hdr->generation) {
         return;
     }
+    std::unique_lock pools{m_pools_mutex};
     if (pool.gpu_base != 0) {
         m_pool_intervals.erase(pool.gpu_base);
     }
@@ -1287,6 +1406,7 @@ void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) 
     }
     pool.alive = false;
     pool.changed = false;
+    pool.gpu_changed = false;
     ClearHeader(pool_vaddr, mem);
 }
 
@@ -1374,7 +1494,7 @@ void DirectNvnRuntime::NoteCpuCopy(MemoryPoolEntry& pool, u64 offset, u64 size,
 
 void DirectNvnRuntime::MemoryPoolFlushMappedRange(u64 pool_vaddr, s64 offset, u64 size,
                                                   const GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
+    std::shared_lock pools{m_pools_mutex};
     const auto hdr = ReadAndVerifyHeader(pool_vaddr, Magic::MemoryPool, mem);
     if (!hdr || hdr->id > m_pools.size() || offset < 0 || size == 0) {
         return;
@@ -1385,6 +1505,7 @@ void DirectNvnRuntime::MemoryPoolFlushMappedRange(u64 pool_vaddr, s64 offset, u6
         size > pool.size - uoffset) {
         return;
     }
+    std::scoped_lock contents{ContentsLock(pool)};
     if (pool.vk_buffer && pool.host_visible && pool.guest_vaddr != 0 &&
         uoffset <= (std::numeric_limits<u64>::max)() - pool.guest_vaddr) {
         auto mapped = pool.vk_buffer.Mapped();
@@ -1396,24 +1517,37 @@ void DirectNvnRuntime::MemoryPoolFlushMappedRange(u64 pool_vaddr, s64 offset, u6
 
 void DirectNvnRuntime::MemoryPoolInvalidateMappedRange(u64 pool_vaddr, s64 offset, u64 size,
                                                        GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
+    if (InvalidatePool(pool_vaddr, offset, size, false, mem)) {
+        return;
+    }
+    // The first read back of a range records a copy, which a replay must not do at the same time.
+    const ReplayOwner owner{*this, mem};
+    InvalidatePool(pool_vaddr, offset, size, true, mem);
+}
+
+bool DirectNvnRuntime::InvalidatePool(u64 pool_vaddr, s64 offset, u64 size, bool grow,
+                                      GuestMemoryView& mem) {
+    std::shared_lock pools{m_pools_mutex};
     const auto hdr = ReadAndVerifyHeader(pool_vaddr, Magic::MemoryPool, mem);
     if (!hdr || hdr->id > m_pools.size() || offset < 0 || size == 0) {
-        return;
+        return true;
     }
     auto& pool = m_pools[hdr->id - 1];
     const u64 uoffset = static_cast<u64>(offset);
     if (!pool.alive || pool.generation != hdr->generation || uoffset > pool.size ||
         size > pool.size - uoffset) {
-        return;
+        return true;
     }
+    std::scoped_lock contents{ContentsLock(pool)};
     if (pool.vk_buffer && pool.host_visible && pool.guest_vaddr != 0 &&
         uoffset <= (std::numeric_limits<u64>::max)() - pool.guest_vaddr) {
-        EnsureReadBack(pool, uoffset, size);
-        for (auto& queue : m_queues) {
-            if (queue.alive && !pool.sent.empty()) {
-                PollQueueCompletions(queue);
-            }
+        if (grow) {
+            EnsureReadBack(pool, uoffset, size);
+        } else if (!pool.read_back || uoffset < pool.read_begin || uoffset + size > pool.read_end) {
+            return false;
+        }
+        if (!pool.sent.empty()) {
+            NoteCompletions();
         }
         pool.sent.erase(pool.sent.begin(), pool.sent.upper_bound(SafeCompletedTick()));
         // shortcut: CPU writes after a flush are kept where the console would drop them. Restore the
@@ -1425,7 +1559,7 @@ void DirectNvnRuntime::MemoryPoolInvalidateMappedRange(u64 pool_vaddr, s64 offse
         pool.read_back.Invalidate();
         const auto mapped = pool.read_back.Mapped();
         if (mapped.size() < pool.size) {
-            return;
+            return true;
         }
         for (const auto& range : ranges) {
             const u64 length = range.upper() - range.lower();
@@ -1433,6 +1567,7 @@ void DirectNvnRuntime::MemoryPoolInvalidateMappedRange(u64 pool_vaddr, s64 offse
             NoteCpuCopy(pool, range.lower(), length, mem);
         }
     }
+    return true;
 }
 
 NvnBufferAddress DirectNvnRuntime::MemoryPoolGetBufferAddress(u64 pool_vaddr,
@@ -1585,7 +1720,6 @@ u64 DirectNvnRuntime::BufferMap(u64 buffer_vaddr, const GuestMemoryView& mem) co
 }
 
 u64 DirectNvnRuntime::BufferGetMemoryPool(u64 buffer_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(buffer_vaddr, Magic::Buffer, mem);
     if (!hdr || hdr->id > m_buffers.size()) {
         return 0;
@@ -1595,7 +1729,6 @@ u64 DirectNvnRuntime::BufferGetMemoryPool(u64 buffer_vaddr, const GuestMemoryVie
 }
 
 s64 DirectNvnRuntime::BufferGetMemoryOffset(u64 buffer_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(buffer_vaddr, Magic::Buffer, mem);
     if (!hdr || hdr->id > m_buffers.size()) {
         return 0;
@@ -1614,7 +1747,7 @@ void DirectNvnRuntime::BufferInvalidateMappedRange(u64 buffer_vaddr, s64 offset,
 
 void DirectNvnRuntime::BufferFlushMappedRange(u64 buffer_vaddr, s64 offset, u64 size,
                                               const GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
+    std::shared_lock pools{m_pools_mutex};
     const auto hdr = ReadAndVerifyHeader(buffer_vaddr, Magic::Buffer, mem);
     if (!hdr || hdr->id > m_buffers.size() || offset < 0 || size == 0) {
         return;
@@ -1637,6 +1770,7 @@ void DirectNvnRuntime::BufferFlushMappedRange(u64 buffer_vaddr, s64 offset, u64 
     if (uoffset > pool.size || size > pool.size - uoffset) {
         return;
     }
+    std::scoped_lock contents{ContentsLock(pool)};
     if (pool.vk_buffer && pool.host_visible && pool.guest_vaddr != 0 &&
         uoffset <= (std::numeric_limits<u64>::max)() - pool.guest_vaddr) {
         auto mapped = pool.vk_buffer.Mapped();
@@ -2049,7 +2183,6 @@ void DirectNvnRuntime::ReleaseTexture(TextureEntry& tex) {
 
 std::optional<DirectNvnRuntime::TextureInfo> DirectNvnRuntime::TextureGetInfo(
     u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto id = ResolveTextureId(texture_vaddr, mem);
     if (!id) {
         return std::nullopt;
@@ -2064,7 +2197,6 @@ std::optional<DirectNvnRuntime::TextureInfo> DirectNvnRuntime::TextureGetInfo(
 }
 
 u64 DirectNvnRuntime::TextureGetMemoryPool(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2074,7 +2206,6 @@ u64 DirectNvnRuntime::TextureGetMemoryPool(u64 texture_vaddr, const GuestMemoryV
 }
 
 s64 DirectNvnRuntime::TextureGetMemoryOffset(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2084,7 +2215,6 @@ s64 DirectNvnRuntime::TextureGetMemoryOffset(u64 texture_vaddr, const GuestMemor
 }
 
 u32 DirectNvnRuntime::TextureGetTarget(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2094,7 +2224,6 @@ u32 DirectNvnRuntime::TextureGetTarget(u64 texture_vaddr, const GuestMemoryView&
 }
 
 u32 DirectNvnRuntime::TextureGetFlags(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2104,7 +2233,6 @@ u32 DirectNvnRuntime::TextureGetFlags(u64 texture_vaddr, const GuestMemoryView& 
 }
 
 u32 DirectNvnRuntime::TextureGetFormat(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2114,7 +2242,6 @@ u32 DirectNvnRuntime::TextureGetFormat(u64 texture_vaddr, const GuestMemoryView&
 }
 
 s32 DirectNvnRuntime::TextureGetLevels(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 1;
@@ -2124,7 +2251,6 @@ s32 DirectNvnRuntime::TextureGetLevels(u64 texture_vaddr, const GuestMemoryView&
 }
 
 s32 DirectNvnRuntime::TextureGetSamples(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2134,7 +2260,6 @@ s32 DirectNvnRuntime::TextureGetSamples(u64 texture_vaddr, const GuestMemoryView
 }
 
 u64 DirectNvnRuntime::TextureGetStorageSize(u64 texture_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(texture_vaddr, Magic::Texture, mem);
     if (!hdr || hdr->id > m_textures.size()) {
         return 0;
@@ -2327,7 +2452,6 @@ bool DirectNvnRuntime::SamplerInitialize(u64 sampler_vaddr, const SamplerBuilder
 
 std::optional<SamplerBuilderPod> DirectNvnRuntime::SamplerGetParams(
     u64 sampler_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(sampler_vaddr, Magic::Sampler, mem);
     if (!hdr || hdr->id > m_samplers.size()) {
         return std::nullopt;
@@ -2341,7 +2465,7 @@ std::optional<SamplerBuilderPod> DirectNvnRuntime::SamplerGetParams(
 
 bool DirectNvnRuntime::EventInitialize(u64 event_vaddr, const EventBuilderPod& builder,
                                        GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
+    std::scoped_lock lock{m_work_mutex};
     if (builder.pool_vaddr != 0 && !ReadAndVerifyHeader(builder.pool_vaddr, Magic::MemoryPool, mem)) {
         return false;
     }
@@ -2366,27 +2490,33 @@ void DirectNvnRuntime::FinalizeCommandHandle(NvnCommandHandle handle) {
 }
 
 void DirectNvnRuntime::EventFinalize(u64 event_vaddr, GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
-    m_cpu_event_storage.erase(EventGetStorage(event_vaddr, mem));
+    const ReplayOwner owner{*this, mem};
+    const u64 storage = EventGetStorage(event_vaddr, mem);
+    std::unique_lock lock{m_work_mutex};
+    m_cpu_event_storage.erase(storage);
+    ++m_cpu_signals;
     const auto hdr = ReadAndVerifyHeader(event_vaddr, Magic::Event, mem);
     if (hdr && hdr->id <= m_events.size() && m_events[hdr->id - 1].generation == hdr->generation) {
         m_events[hdr->id - 1].alive = false;
         ClearHeader(event_vaddr, mem);
+        lock.unlock();
         RunHeldWork(false, mem);
     }
 }
 
 u64 DirectNvnRuntime::EventGetStorage(u64 event_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
+    std::unique_lock lock{m_work_mutex};
     const auto hdr = ReadAndVerifyHeader(event_vaddr, Magic::Event, mem);
     if (!hdr || hdr->id > m_events.size()) {
         return 0;
     }
-    const auto& ev = m_events[hdr->id - 1];
+    const EventEntry ev = m_events[hdr->id - 1];
+    lock.unlock();
     if (!ev.alive || ev.generation != hdr->generation) {
         return 0;
     }
     const auto pool = ReadAndVerifyHeader(ev.pool_vaddr, Magic::MemoryPool, mem);
+    std::shared_lock pools{m_pools_mutex};
     if (!pool || pool->id > m_pools.size() || ev.offset < 0) {
         return 0;
     }
@@ -2400,11 +2530,18 @@ u64 DirectNvnRuntime::EventGetStorage(u64 event_vaddr, const GuestMemoryView& me
 }
 
 void DirectNvnRuntime::EventSignal(u64 event_vaddr, u32 value, GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
     if (const u64 vaddr = EventGetStorage(event_vaddr, mem)) {
-        m_cpu_event_storage.insert(vaddr);
-        mem.Write(vaddr, value);
-        RunHeldWork(false, mem);
+        {
+            std::scoped_lock lock{m_work_mutex};
+            m_cpu_event_storage.insert(vaddr);
+            mem.Write(vaddr, value);
+            ++m_cpu_signals;
+            m_work_changed.notify_all();
+        }
+        if (!m_replay_thread.joinable()) {
+            const ReplayOwner owner{*this, mem};
+            RunHeldWork(false, mem);
+        }
     }
 }
 
@@ -2447,9 +2584,31 @@ bool DirectNvnRuntime::WaitsForCpu(std::span<const NvnCommandHandle> handles,
     return std::ranges::any_of(handles, [&](NvnCommandHandle h) { return scan(scan, h, 0); });
 }
 
+bool DirectNvnRuntime::FrontWaitsForCpu(const GuestMemoryView& mem) {
+    auto& work = m_held_work.front();
+    if (std::exchange(work.checked_signals, m_cpu_signals) != m_cpu_signals) {
+        work.waits = WaitsForCpu(work.handles, mem);
+    }
+    return work.waits;
+}
+
+void DirectNvnRuntime::AddWork(HeldWork work, bool force, GuestMemoryView& mem) {
+    {
+        std::scoped_lock lock{m_work_mutex};
+        m_unfinished_presents += work.window_vaddr != 0;
+        m_held_work.push_back(std::move(work));
+        m_work_changed.notify_all();
+    }
+    if (!m_replay_thread.joinable()) {
+        const ReplayOwner owner{*this, mem};
+        RunHeldWork(force, mem);
+    }
+}
+
 void DirectNvnRuntime::RunHeldWork(bool force, GuestMemoryView& mem, u64 until_sync) {
+    std::unique_lock lock{m_work_mutex};
     while (!m_held_work.empty()) {
-        if (WaitsForCpu(m_held_work.front().handles, mem)) {
+        if (FrontWaitsForCpu(mem)) {
             if (!force) {
                 return;
             }
@@ -2459,10 +2618,22 @@ void DirectNvnRuntime::RunHeldWork(bool force, GuestMemoryView& mem, u64 until_s
         m_held_work.pop_front();
         if (work.sync_vaddr != 0) {
             ExecuteFenceSync(work.queue_vaddr, work.sync_vaddr, mem);
+            m_work_changed.notify_all();
             force = force && work.sync_vaddr != until_sync;
+            continue;
+        }
+        lock.unlock();
+        if (work.window_vaddr != 0) {
+            SCOPE_EXIT {
+                std::scoped_lock present_lock{m_work_mutex};
+                --m_unfinished_presents;
+                m_work_changed.notify_all();
+            };
+            ExecutePresent(work.queue_vaddr, work.window_vaddr, work.texture_index, mem);
         } else {
             ExecuteSubmission(work.queue_vaddr, work.handles, mem);
         }
+        lock.lock();
     }
 }
 
@@ -2575,7 +2746,6 @@ void DirectNvnRuntime::TexturePoolRegisterTexture(u64 pool_vaddr, s32 slot_id, u
 
 DirectNvnRuntime::TexturePoolInfo DirectNvnRuntime::TexturePoolGetInfo(
     u64 pool_vaddr, const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto id = ResolveTexturePoolId(pool_vaddr, mem);
     return id ? m_texture_pools[*id - 1].info : TexturePoolInfo{};
 }
@@ -2705,7 +2875,6 @@ void DirectNvnRuntime::WindowSetNumActiveTextures(u64 window_vaddr, s32 count,
 
 s32 DirectNvnRuntime::WindowGetPresentInterval(u64 window_vaddr,
                                                const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(window_vaddr, Magic::Window, mem);
     if (!hdr || hdr->id > m_windows.size()) {
         return 1;
@@ -2730,9 +2899,18 @@ WindowAcquireTextureResult DirectNvnRuntime::WindowAcquireTexture(u64 window_vad
     win.next_acquire_slot = (slot + 1) % slot_count;
     out_index = static_cast<s32>(slot);
 
+    std::unique_lock work_lock{m_work_mutex};
+    const bool queued = std::ranges::any_of(m_held_work, [&](const HeldWork& work) {
+        return work.window_vaddr == window_vaddr && work.texture_index == out_index;
+    });
+    work_lock.unlock();
+    if (queued) {
+        RunHeldWork(true, mem); // the image is free only after its present
+    }
     if (sync_vaddr != 0) {
         if (auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem)) {
             if (shdr->id <= m_syncs.size() && m_syncs[shdr->id - 1].alive) {
+                std::scoped_lock lock{m_work_mutex};
                 auto& s = m_syncs[shdr->id - 1];
                 const auto& present = win.slot_last_present[slot];
                 s.queue_id = present.queue_id;
@@ -2747,7 +2925,28 @@ WindowAcquireTextureResult DirectNvnRuntime::WindowAcquireTexture(u64 window_vad
 
 void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s32 texture_index,
                                            GuestMemoryView& mem) {
-    RunHeldWork(true, mem);
+    if (window_vaddr == 0) {
+        return;
+    }
+    if (m_replay_thread.joinable()) {
+        // One frame in the queue is enough, more would only add delay.
+        std::unique_lock lock{m_work_mutex};
+        m_work_changed.wait(lock, [&] { return m_unfinished_presents == 0 || IsReplayIdle(mem); });
+    }
+    AddWork({.queue_vaddr = queue_vaddr, .window_vaddr = window_vaddr, .texture_index = texture_index},
+            true, mem);
+    const auto hdr = ReadAndVerifyHeader(window_vaddr, Magic::Window, mem);
+    if (m_present_callback && hdr && hdr->id <= m_windows.size() &&
+        m_windows[hdr->id - 1].present_interval > 0) {
+        constexpr std::chrono::nanoseconds kVsync{16'666'667};
+        const auto present_time = std::max(m_next_vsync, std::chrono::steady_clock::now());
+        m_present_time = present_time;
+        m_next_vsync = present_time + kVsync * m_windows[hdr->id - 1].present_interval;
+    }
+}
+
+void DirectNvnRuntime::ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 texture_index,
+                                      GuestMemoryView& mem) {
     const auto qhdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     const auto whdr = ReadAndVerifyHeader(window_vaddr, Magic::Window, mem);
     if (!qhdr || !whdr || qhdr->id > m_queues.size() || whdr->id > m_windows.size()) {
@@ -2793,11 +2992,14 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
             .signalSemaphoreCount = 0,
             .pSignalSemaphores = nullptr,
         };
+        const u64 layout_tick = BeginTick();
+        SCOPE_EXIT {
+            AbandonTick(); // nothing to do once it is in flight
+        };
         SubmitGraphicsQueue(submit_info, *fence);
-        q.last_submitted_tick = ++m_global_submitted_tick;
-        q.in_flight.push_back(SubmittedBatch{
-            .tick = q.last_submitted_tick,
-            .fence = std::move(fence),
+        AddInFlight(q, SubmittedBatch{
+            .tick = layout_tick,
+            .fence = std::make_shared<vk::Fence>(std::move(fence)),
             .cmdbuf_alloc = std::move(cmd_alloc),
             .transient_buffers = {},
         });
@@ -2810,12 +3012,11 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
             .pNext = nullptr,
             .flags = 0,
         });
+        const u64 present_tick = BeginTick();
         SubmitGraphicsQueue({.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO}, *copy_fence);
-        const u64 present_tick = ++m_global_submitted_tick;
-        q.last_submitted_tick = present_tick;
-        q.in_flight.push_back(SubmittedBatch{
+        AddInFlight(q, SubmittedBatch{
             .tick = present_tick,
-            .fence = std::move(copy_fence),
+            .fence = std::make_shared<vk::Fence>(std::move(copy_fence)),
             .cmdbuf_alloc = {nullptr, CommandBufferDeleter{}},
             .transient_buffers = {},
         });
@@ -2824,13 +3025,6 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
             qhdr->id, qhdr->generation, present_tick};
         m_stats.direct_presents++;
         ReleaseFinalizedTextures();
-        if (win.present_interval > 0) {
-            constexpr std::chrono::nanoseconds kVsync{16'666'667};
-            const auto now = std::chrono::steady_clock::now();
-            const auto present_time = std::max(m_next_vsync, now);
-            m_present_time = present_time;
-            m_next_vsync = present_time + kVsync * win.present_interval;
-        }
         if (m_stats.direct_presents == 1 || m_stats.direct_presents == 10 ||
             (m_stats.direct_presents % 60) == 0) {
             LOG_INFO(Render_Vulkan,
@@ -3020,7 +3214,8 @@ void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s3
         std::memcpy(win.last_presented_rgba.data(), mapped.data(), byte_size);
     }
 
-    const u64 present_tick = ++m_global_submitted_tick;
+    const u64 present_tick = BeginTick();
+    AbandonTick(); // the GPU is done with it already
     q.last_submitted_tick = present_tick;
     PollQueueCompletions(q);
     if (q.in_flight.empty()) {
@@ -3674,7 +3869,6 @@ void DirectNvnRuntime::CommandBufferAddControlMemory(u64 cmd_vaddr, u64, u64 siz
 
 bool DirectNvnRuntime::CommandBufferIsRecording(u64 cmd_vaddr,
                                                 const GuestMemoryView& mem) const {
-    std::scoped_lock lock{m_mutex};
     const auto hdr = ReadAndVerifyHeader(cmd_vaddr, Magic::CommandBuffer, mem);
     if (!hdr || hdr->id > m_cmd_buffers.size()) {
         return false;
@@ -4210,7 +4404,6 @@ VkPipeline DirectNvnRuntime::GetOrCreateComputePipeline(const ProgramEntry& prog
 void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                            std::span<const NvnCommandHandle> handles,
                                            GuestMemoryView& mem) {
-    std::scoped_lock lock{m_mutex};
     if (num_commands <= 0) {
         return;
     }
@@ -4219,11 +4412,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
     // event must be there first. It may signal only after this call returns.
     // shortcut: one line for all queues. Upgrade to one per queue when a game polls another queue's
     // fence before it signals.
-    if (!m_held_work.empty() || WaitsForCpu(handles, mem)) {
-        m_held_work.push_back({queue_vaddr, {handles.begin(), handles.end()}, 0});
-        return;
-    }
-    ExecuteSubmission(queue_vaddr, handles, mem);
+    AddWork({.queue_vaddr = queue_vaddr, .handles = {handles.begin(), handles.end()}}, false, mem);
 }
 
 void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
@@ -4242,24 +4431,75 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             PollQueueCompletions(other);
         }
     }
+    const u64 completed_tick = SafeCompletedTick();
     for (auto& pool : m_pools) {
-        pool.sent.erase(pool.sent.begin(), pool.sent.upper_bound(SafeCompletedTick()));
+        std::scoped_lock contents{ContentsLock(pool)};
+        pool.sent.erase(pool.sent.begin(), pool.sent.upper_bound(completed_tick));
     }
     const bool upper_left_origin =
         queue.device_id != 0 && queue.device_id <= m_devices.size() &&
         m_devices[queue.device_id - 1].window_origin_mode == WindowOriginMode::UpperLeft;
-    const u64 submission_tick = ++m_global_submitted_tick;
+    const u64 submission_tick = BeginTick();
+    bool submitted = false;
+    SCOPE_EXIT {
+        if (!submitted) {
+            // The copies it recorded never ran, so what they claimed belongs to the next ones.
+            for (auto& pool : m_pools) {
+                std::scoped_lock contents{ContentsLock(pool)};
+                if (pool.read_tick == submission_tick) {
+                    pool.changed = true;
+                    if (const auto sent = pool.sent.extract(submission_tick)) {
+                        pool.sent[kNextTick] += sent.mapped();
+                    }
+                }
+            }
+        }
+        AbandonTick(); // nothing to do once it is in flight
+    };
 
     auto cmd_alloc = AllocateCommandBuffer();
     vk::CommandBuffer cmd(cmd_alloc.get(), m_device.GetDispatchLoader());
     std::vector<vk::Buffer> batch_transient_buffers;
     std::deque<vk::Buffer> driver_blocks; // joins batch_transient_buffers at the end
-    cmd.Begin({
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .pNext = nullptr,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        .pInheritanceInfo = nullptr,
-    });
+    const auto begin = [&] {
+        cmd.Begin({
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .pNext = nullptr,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            .pInheritanceInfo = nullptr,
+        });
+    };
+    begin();
+    const auto submit = [&](VkFence fence) {
+        cmd.End();
+        const VkSubmitInfo submit_info{
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .pNext = nullptr,
+            .waitSemaphoreCount = 0,
+            .pWaitSemaphores = nullptr,
+            .pWaitDstStageMask = nullptr,
+            .commandBufferCount = 1,
+            .pCommandBuffers = cmd.address(),
+            .signalSemaphoreCount = 0,
+            .pSignalSemaphores = nullptr,
+        };
+        SubmitGraphicsQueue(submit_info, fence);
+    };
+
+    // The GPU starts on a long submission while the rest is still recorded. The parts share one
+    // tick, and the fence of the last part covers them all.
+    constexpr u64 kDrawsPerPart = 150;
+    std::vector<OwnedCommandBuffer> started_parts;
+    u64 part_begin = m_stats.direct_draws;
+    SCOPE_EXIT {
+        if (!submitted && !started_parts.empty()) {
+            // Nothing else would keep what they use until the GPU is done.
+            std::unique_lock queue_lock = m_external_submit_mutex != nullptr
+                                              ? std::unique_lock{*m_external_submit_mutex}
+                                              : std::unique_lock<std::mutex>{};
+            m_device.GetLogical().WaitIdle();
+        }
+    };
 
     // Dynamic replay state for this submission
     u32 num_color_rts = 0;
@@ -4272,7 +4512,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
 
     // Unified-memory coherency helper: on Switch, CpuUncached pools are written directly by the
     // guest CPU without explicit FlushMappedRange. Sync the referenced range before GPU reads it.
-    // Commands see guest memory as it is at submission, so one copy of each range is enough.
+    // Commands see guest memory as it is at submission, so each byte is copied once. Copying it again
+    // could also undo what an earlier part of the submission has written by then.
     // Both hold GPU addresses, which no two pools share.
     boost::icl::interval_set<u64> synced_ranges;
     boost::icl::interval_set<u64> compared_ranges;
@@ -4282,10 +4523,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             return;
         }
         auto& pool = m_pools[res.pool_id - 1];
-        pool.changed |= gpu_writes;
+        pool.gpu_changed |= gpu_writes;
         const u64 begin = pool.gpu_base + res.offset;
         const auto range = boost::icl::interval<u64>::right_open(begin, begin + size);
-        if (boost::icl::contains(compare ? compared_ranges : synced_ranges, range)) {
+        // Without a copy to compare with, both ways send every byte.
+        const bool whole = compare || pool.cpu_copy.empty();
+        boost::icl::interval_set<u64> missing{range};
+        missing -= whole ? compared_ranges : synced_ranges;
+        if (missing.empty()) {
             return;
         }
         if (!pool.alive || !pool.host_visible || !pool.vk_buffer || pool.guest_vaddr == 0) {
@@ -4297,9 +4542,13 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         }
         auto mapped = pool.vk_buffer.Mapped();
         if (res.offset <= mapped.size() && size <= mapped.size() - res.offset) {
-            SyncPool(pool, res.offset, size, compare ? PoolSync::Changed : PoolSync::FirstUse, mem);
+            std::scoped_lock contents{ContentsLock(pool)};
+            for (const auto& part : missing) {
+                SyncPool(pool, part.lower() - pool.gpu_base, part.upper() - part.lower(),
+                         compare ? PoolSync::Changed : PoolSync::FirstUse, mem);
+            }
             synced_ranges.add(range);
-            if (compare) {
+            if (whole) {
                 compared_ranges.add(range);
             }
         }
@@ -4743,7 +4992,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                 } else if (const auto [address, size] = binding_memory(rb);
                            address != 0 && size > 0) {
                     if (auto res = ResolveGpuAddress(address, size, mem)) {
-                        m_pools[res->pool_id - 1].changed |= rb.is_written;
+                        m_pools[res->pool_id - 1].gpu_changed |= rb.is_written;
                         // shortcut: only 4 MiB behind a bare pointer are copied from uncached guest
                         // memory; copy what changed when a shader reads further there.
                         const bool sized = rb.source != BindingSource::UniformPointer &&
@@ -5096,7 +5345,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
         VkDescriptorBufferInfo ssbo_info{*m_dummy_ubo, 0, 256};
         if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
             if (auto resolved = ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
-                m_pools[resolved->pool_id - 1].changed = true;
+                m_pools[resolved->pool_id - 1].gpu_changed = true;
                 ssbo_info = {resolved->vk_buffer, resolved->offset, bound_ssbo.second};
             }
         }
@@ -5265,7 +5514,8 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                         }
                     } else if constexpr (std::is_same_v<T, CmdWriteMemory>) {
                         // shortcut: written when the list is submitted, not when the GPU gets here.
-                        // Shaders see it only through ranges up to kMaxUnflushedCompare.
+                        // Shaders see it only through ranges up to kMaxUnflushedCompare that the
+                        // submission has not used before.
                         // Upgrade when a game reads GPU results right after polling one.
                         const u64 guest_vaddr =
                             t.address != 0 ? guest_address_of(t.address, t.is_counter ? 16U : 4U)
@@ -5301,6 +5551,16 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                     } else if constexpr (std::is_same_v<T, CmdSetRenderTargets>) {
                         render_targets = t;
                         end_render_pass();
+                        if (m_stats.direct_draws - part_begin >= kDrawsPerPart) {
+                            // Every draw binds all its state, so a new command buffer needs none.
+                            submit(VK_NULL_HANDLE);
+                            m_stats.direct_submits++;
+                            started_parts.push_back(std::move(cmd_alloc));
+                            cmd_alloc = AllocateCommandBuffer();
+                            cmd = vk::CommandBuffer(cmd_alloc.get(), m_device.GetDispatchLoader());
+                            begin();
+                            part_begin = m_stats.direct_draws;
+                        }
                         num_color_rts = std::min(t.num_colors, kMaxMrtAttachments);
                         for (u32 i = 0; i < num_color_rts; ++i) {
                             color_tex_ids[i] = t.color_texture_ids[i];
@@ -5459,13 +5719,14 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                                     // Mirror into guest CPU memory if host-visible so later
                                     // sync_guest_buffer passes never clobber GPU-updated UBOs.
                                     auto& dst_pool = m_pools[res->pool_id - 1];
-                                    dst_pool.changed = true;
+                                    dst_pool.gpu_changed = true;
                                     if (dst_pool.alive && dst_pool.guest_vaddr != 0 &&
                                         !HasFlag(dst_pool.flags, MemoryPoolFlags::CpuNoAccess) &&
                                         res->offset <= dst_pool.size &&
                                         t.data.size() <= dst_pool.size - res->offset &&
                                         res->offset <= (std::numeric_limits<u64>::max)() -
                                                            dst_pool.guest_vaddr) {
+                                        std::scoped_lock contents{ContentsLock(dst_pool)};
                                         mem.WriteBytes(dst_pool.guest_vaddr + res->offset,
                                                        t.data.data(), t.data.size());
                                         NoteCpuCopy(dst_pool, res->offset, t.data.size(), mem);
@@ -5820,7 +6081,7 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
                             if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
                                 if (auto res =
                                         ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
-                                    m_pools[res->pool_id - 1].changed = true;
+                                    m_pools[res->pool_id - 1].gpu_changed = true;
                                     ssbo_info = {res->vk_buffer, res->offset, bound_ssbo.second};
                                 }
                             }
@@ -5889,33 +6150,12 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
     }
 
     end_render_pass();
-    for (const auto& pool : m_pools) {
-        if (pool.changed && pool.read_end != 0) {
-            RecordReadBack(cmd, pool, pool.read_begin, pool.read_end);
-        }
-    }
-    cmd.End();
-
-    vk::Fence fence = m_device.GetLogical().CreateFence({
-        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-    });
-    const VkCommandBuffer raw_cmd = cmd_alloc.get();
-    const VkSubmitInfo submit_info{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
-        .waitSemaphoreCount = 0,
-        .pWaitSemaphores = nullptr,
-        .pWaitDstStageMask = nullptr,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &raw_cmd,
-        .signalSemaphoreCount = 0,
-        .pSignalSemaphores = nullptr,
-    };
-    SubmitGraphicsQueue(submit_info, *fence);
     for (auto& pool : m_pools) {
-        if (std::exchange(pool.changed, false) && pool.read_end != 0) {
+        std::scoped_lock contents{ContentsLock(pool)};
+        const bool gpu_changed = std::exchange(pool.gpu_changed, false);
+        if ((std::exchange(pool.changed, false) || gpu_changed) && pool.read_end != 0) {
+            RecordReadBack(cmd, pool, pool.read_begin, pool.read_end);
+            // From here on, a flush belongs to the next copy.
             pool.read_tick = submission_tick;
             if (auto sent = pool.sent.extract(kNextTick)) {
                 sent.key() = submission_tick;
@@ -5923,13 +6163,20 @@ void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
             }
         }
     }
+    vk::Fence fence = m_device.GetLogical().CreateFence({
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+    });
+    submit(*fence);
+    submitted = true;
 
     std::ranges::move(driver_blocks, std::back_inserter(batch_transient_buffers));
-    queue.last_submitted_tick = submission_tick;
-    queue.in_flight.push_back(SubmittedBatch{
+    AddInFlight(queue, SubmittedBatch{
         .tick = submission_tick,
-        .fence = std::move(fence),
+        .fence = std::make_shared<vk::Fence>(std::move(fence)),
         .cmdbuf_alloc = std::move(cmd_alloc),
+        .started_parts = std::move(started_parts),
         .transient_buffers = std::move(batch_transient_buffers),
     });
     m_stats.direct_submits++;

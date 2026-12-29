@@ -175,6 +175,9 @@ bool DirectNvnSession::DispatchTrap(u64 pc, GuestRegisters& regs, Core::Memory::
         return false;
     }
     CoreMemoryGuestView view{memory};
+    std::call_once(m_replay_started, [&] {
+        m_runtime.StartReplayThread(std::make_unique<CoreMemoryGuestView>(memory));
+    });
     // An exception here would unwind through the JIT and abort the emulator.
     try {
         if (is_bootstrap) {

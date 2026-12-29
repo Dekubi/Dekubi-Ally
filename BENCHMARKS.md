@@ -54,6 +54,14 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
   That is about 22 FPS, still about 3 times slower than the default renderer (70 FPS).
 - CPU samples after the split: the six game cores wait 11 to 17% of their time for a lock, 33 to 39% before.
 - Recordings that can end during a replay (`faab0e954`): 0.8 (+-0.8) ms, not measurable. Kept as a step towards a replay thread.
+- A lock per memory pool (`9a89733f3`): -0.5 (+-0.5) ms, not measurable. Needed for the replay thread.
+- Replay on its own thread (`5d5925ec2`): 4.1 (+-0.9) ms less, 46.4 to 42.5 ms, standing in Kakariko, 11 pairs, quiet PC.
+- Fewer calls that stop the replay thread (`d5039f08d`): not measured alone on a quiet PC.
+- Long submissions in parts (`d31ec4f21`): one run cycling three modes every 30 frames, 21 to 22 blocks each in which other programs used
+  less than 1.5 CPU cores. Neither: 50.3 ms. Replay thread only: 49.0 ms. Thread and parts: 44.3 ms (about 23 FPS). Parts save 5.3 (+-0.7) ms
+  against the thread alone. In this run the thread alone saved 1.4 (+-1.1) ms, not clearly measurable.
+  Parts of 60, 150 and 400 draws differ by about 1 ms. The PC was in use, so these numbers are higher than on a quiet PC.
+- Four more runs were thrown away: another project compiled and ran tests on the PC at the same time.
 - Tried and dropped: remembering recent lookups in replay, 0.5 (+-0.8) ms.
 - Tried and dropped: hardware float atomics on NVIDIA. The shader went from 0.15 to 0.02 ms, about 0.14 ms per frame.
 - Castle Town, inside a shop, on `2444d49de`: about 16 FPS while walking (one run, no default renderer run to compare).

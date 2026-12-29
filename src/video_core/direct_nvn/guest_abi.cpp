@@ -476,12 +476,12 @@ std::string_view TrampolineTable::ProcName(ProcId id) noexcept {
 namespace {
 
 enum class CallLock {
-    None,         // only guest memory of the caller
+    None,         // only guest memory of the caller, or the runtime has its own locks for it
     ReadTables,   // looks objects up, or records into the caller's command buffer
     ChangeTables, // adds, removes or changes buffers and command buffers, which a replay never uses,
                   // or command lists, which a replay holds on to
-    Calls,        // long work that adds and removes no object
-    All,
+    Calls,        // work for the queues, in order
+    All,          // the replay stops for these
 };
 
 /// The locks a call needs. Calls not listed take all of them.
@@ -545,6 +545,107 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::CommandBufferSetDepthClamp:
     case ProcId::CommandBufferSetDepthBounds:
     case ProcId::CommandBufferSetLineWidth:
+    case ProcId::DeviceBuilderSetDefaults:
+    case ProcId::DeviceBuilderSetFlags:
+    case ProcId::DeviceGetSeparateTextureHandle:
+    case ProcId::DeviceGetSeparateSamplerHandle:
+    case ProcId::QueueBuilderSetDefaults:
+    case ProcId::QueueBuilderSetDevice:
+    case ProcId::QueueBuilderSetFlags:
+    case ProcId::QueueBuilderSetCommandMemorySize:
+    case ProcId::QueueBuilderSetControlMemorySize:
+    case ProcId::QueueBuilderSetComputeMemorySize:
+    case ProcId::QueueBuilderSetCommandFlushThreshold:
+    case ProcId::QueueSetDebugLabel:
+    case ProcId::MemoryPoolBuilderSetDefaults:
+    case ProcId::MemoryPoolBuilderSetDevice:
+    case ProcId::MemoryPoolBuilderSetStorage:
+    case ProcId::MemoryPoolBuilderSetFlags:
+    case ProcId::MemoryPoolSetDebugLabel:
+    case ProcId::TextureBuilderSetDefaults:
+    case ProcId::TextureBuilderSetDevice:
+    case ProcId::TextureBuilderSetTarget:
+    case ProcId::TextureBuilderSetFormat:
+    case ProcId::TextureBuilderSetSize2D:
+    case ProcId::TextureBuilderSetSize3D:
+    case ProcId::TextureBuilderSetLevels:
+    case ProcId::TextureBuilderSetFlags:
+    case ProcId::TextureBuilderSetSwizzle:
+    case ProcId::TextureBuilderSetDepthStencilMode:
+    case ProcId::TextureBuilderSetSamples:
+    case ProcId::TextureBuilderSetPackagedTextureLayout:
+    case ProcId::TextureBuilderSetStorage:
+    case ProcId::TextureBuilderGetStorageSize:
+    case ProcId::TextureBuilderGetStorageAlignment:
+    case ProcId::TextureBuilderGetZCullStorageSize:
+    case ProcId::TextureSetDebugLabel:
+    case ProcId::SamplerBuilderSetDefaults:
+    case ProcId::SamplerBuilderSetDevice:
+    case ProcId::SamplerBuilderSetMinMagFilter:
+    case ProcId::SamplerBuilderSetWrapMode:
+    case ProcId::SamplerBuilderSetMaxAnisotropy:
+    case ProcId::SamplerBuilderSetLodBias:
+    case ProcId::SamplerBuilderSetCompare:
+    case ProcId::TexturePoolSetDebugLabel:
+    case ProcId::SamplerPoolSetDebugLabel:
+    case ProcId::WindowBuilderSetDefaults:
+    case ProcId::WindowBuilderSetDevice:
+    case ProcId::WindowBuilderSetNativeWindow:
+    case ProcId::WindowBuilderSetTextures:
+    case ProcId::WindowBuilderSetPresentInterval:
+    case ProcId::WindowBuilderSetNumActiveTextures:
+    case ProcId::WindowSetDebugLabel:
+    case ProcId::ProgramSetDebugLabel:
+    case ProcId::QueueBuilderGetQueueMemorySize:
+    case ProcId::QueueBuilderSetQueueMemory:
+    case ProcId::QueueBuilderSetPrimaryQueue:
+    case ProcId::TextureBuilderSetWidth:
+    case ProcId::TextureBuilderSetHeight:
+    case ProcId::TextureBuilderSetDepth:
+    case ProcId::TextureBuilderSetStride:
+    case ProcId::TextureBuilderGetStorageClass:
+    case ProcId::SamplerBuilderSetBorderColor:
+    case ProcId::ProgramBuilderSetDefaults:
+    case ProcId::ProgramBuilderSetDevice:
+    case ProcId::ProgramBuilderSetShaders:
+    case ProcId::EventBuilderSetDefaults:
+    case ProcId::EventBuilderSetStorage:
+    case ProcId::SamplerBuilderSetLodClamp:
+    case ProcId::SamplerBuilderSetReductionFilter:
+    case ProcId::TextureViewSetDepthStencilMode:
+    case ProcId::TextureViewGetDepthStencilMode:
+    case ProcId::TextureViewGetFormat:
+    case ProcId::TextureViewGetSwizzle:
+    case ProcId::DeviceGetImageHandle:
+    case ProcId::DeviceGetTexelFetchHandle:
+    case ProcId::MemoryPoolBuilderGetFlags:
+    case ProcId::MemoryPoolBuilderGetSize:
+    case ProcId::TextureBuilderGetFlags:
+    case ProcId::TextureBuilderGetWidth:
+    case ProcId::TextureBuilderGetHeight:
+    case ProcId::TextureBuilderSetPackagedTextureData:
+    case ProcId::TextureViewSetSwizzle:
+    case ProcId::TextureViewGetLevels:
+    case ProcId::TextureViewGetLayers:
+    case ProcId::TextureViewGetTarget:
+    case ProcId::PolygonStateGetPolygonOffsetEnables:
+    // Not implemented: only counted, under a lock of its own.
+    case ProcId::CommandBufferBindCoverageModulationTable:
+    case ProcId::CommandBufferPushComputeConstantsDeferred:
+    case ProcId::CommandBufferPushGraphicsConstants:
+    case ProcId::CommandBufferSetGeometryProcessingMode:
+    case ProcId::CommandBufferSetSampleMask:
+    case ProcId::CommandBufferSetConservativeRasterMode:
+    case ProcId::CommandBufferSetCopyRowStride:
+    case ProcId::CommandBufferSetCopyImageStride:
+    case ProcId::TextureBuilderGetSparseTileLayout:
+    case ProcId::TextureReadTexels:
+    case ProcId::MemoryPoolFlushMappedRange: // the runtime locks the pool
+    case ProcId::MemoryPoolInvalidateMappedRange:
+    case ProcId::SyncWait: // may take long, and another thread may have to end the wait
+    case ProcId::EventSignal:
+    case ProcId::EventGetValue:
+    case ProcId::DeviceGetTimestampInNanoseconds: // reads the game's own memory
         return CallLock::None;
     case ProcId::DeviceGetTextureHandle:
     case ProcId::MemoryPoolMap:
@@ -554,6 +655,7 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::BufferGetAddress:
     case ProcId::BufferGetSize:
     case ProcId::BufferMap:
+    case ProcId::BufferFlushMappedRange:
     case ProcId::CommandBufferBeginRecording:
     case ProcId::CommandBufferGetCommandMemoryUsed:
     case ProcId::CommandBufferGetControlMemoryUsed:
@@ -616,6 +718,50 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::CommandBufferPushComputeConstants:
     case ProcId::CommandBufferUpdateUniformBuffer:
     case ProcId::CommandBufferBarrier:
+    case ProcId::DeviceGetInteger:
+    case ProcId::BufferGetMemoryPool:
+    case ProcId::BufferGetMemoryOffset:
+    case ProcId::TextureGetStorageSize:
+    case ProcId::TextureGetMemoryPool:
+    case ProcId::TextureGetMemoryOffset:
+    case ProcId::TextureGetTarget:
+    case ProcId::TextureGetFlags:
+    case ProcId::TextureGetFormat:
+    case ProcId::TextureGetLevels:
+    case ProcId::TextureGetSamples:
+    case ProcId::TextureGetZCullStorageSize:
+    case ProcId::WindowGetPresentInterval:
+    case ProcId::CommandBufferIsRecording:
+    case ProcId::SamplerGetMinMagFilter:
+    case ProcId::SamplerGetWrapMode:
+    case ProcId::SamplerGetLodClamp:
+    case ProcId::SamplerGetLodBias:
+    case ProcId::SamplerGetCompare:
+    case ProcId::SamplerGetBorderColor:
+    case ProcId::SamplerGetMaxAnisotropy:
+    case ProcId::SamplerGetReductionFilter:
+    case ProcId::CommandBufferBindSeparateTextures:
+    case ProcId::CommandBufferBindSeparateSamplers:
+    case ProcId::TextureGetStride:
+    case ProcId::TextureGetDepthStencilMode:
+    case ProcId::TextureGetWidth:
+    case ProcId::TextureGetHeight:
+    case ProcId::TextureGetDepth:
+    case ProcId::TextureGetSwizzle:
+    case ProcId::TextureGetTextureAddress:
+    case ProcId::TexturePoolGetMemoryPool:
+    case ProcId::TexturePoolGetMemoryOffset:
+    case ProcId::TexturePoolGetSize:
+    case ProcId::CommandBufferSetDepthRanges:
+    case ProcId::CommandBufferSetCommandMemoryCallbackEnabled:
+    case ProcId::CommandBufferSetComputeWorkloadPriority:
+    case ProcId::CommandBufferSetShaderScratchMemory:
+    case ProcId::CommandBufferSetStencilCullCriteria:
+    case ProcId::CommandBufferSetColorReductionEnable:
+    case ProcId::CommandBufferSetColorReductionThresholds:
+    case ProcId::CommandBufferSetShadingRatePaletteMode:
+    case ProcId::CommandBufferSignalEvent:
+    case ProcId::CommandBufferWaitEvent:
         return CallLock::ReadTables;
     case ProcId::BufferInitialize:
     case ProcId::BufferFinalize:
@@ -628,13 +774,10 @@ constexpr CallLock LockFor(ProcId id) {
     case ProcId::QueueSubmitCommands:
     case ProcId::QueueFlush:
     case ProcId::QueueFinish:
-    case ProcId::SyncWait:
-    case ProcId::EventSignal:
-    case ProcId::EventGetValue:
-    case ProcId::MemoryPoolFlushMappedRange:
-    case ProcId::MemoryPoolInvalidateMappedRange:
+    case ProcId::QueueFenceSync:
+    case ProcId::QueuePresentTexture:
         return CallLock::Calls;
-    default:
+    default: // also BufferInvalidateMappedRange: it may have to stop the replay itself
         return CallLock::All;
     }
 }
@@ -671,6 +814,7 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     std::unique_lock calls{m_calls, std::defer_lock};
     std::unique_lock change{m_tables, std::defer_lock};
     std::shared_lock read{m_tables, std::defer_lock};
+    std::optional<DirectNvnRuntime::ReplayOwner> owner;
     switch (LockFor(id)) {
     case CallLock::None:
         break;
@@ -685,6 +829,7 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         break;
     case CallLock::All:
         calls.lock();
+        owner.emplace(runtime, memory); // waits for the replay before others have to wait for us
         change.lock();
         break;
     }

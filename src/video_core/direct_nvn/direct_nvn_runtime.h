@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,7 +16,10 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -215,6 +219,23 @@ public:
     bool ReadLastPresentedPixels(u64 window_vaddr, const GuestMemoryView& mem,
                                  std::vector<u8>& out_rgba, u32& out_width, u32& out_height) const;
 
+    /// Replays on a thread of its own from here on, which reads guest memory through `memory`.
+    void StartReplayThread(std::unique_ptr<GuestMemoryView> memory);
+
+    /// While it lives, no other thread replays, and all work that can run has run.
+    class ReplayOwner {
+    public:
+        explicit ReplayOwner(DirectNvnRuntime& runtime, const GuestMemoryView& mem);
+        ~ReplayOwner();
+        ReplayOwner(const ReplayOwner&) = delete;
+        ReplayOwner& operator=(const ReplayOwner&) = delete;
+
+    private:
+        DirectNvnRuntime& m_runtime;
+        std::unique_lock<std::recursive_mutex> m_lock;
+        bool m_owns = false;
+    };
+
     /// When the present just recorded may return, for its present interval; zero without one.
     std::chrono::steady_clock::time_point TakePresentTime() noexcept {
         return m_present_time.exchange({});
@@ -253,7 +274,8 @@ private:
         // CPU bytes that read_back only has once the submission with this tick is done (kNextTick:
         // the next one). Until then guest memory is right and is not replaced.
         std::map<u64, boost::icl::interval_set<u64>> sent;
-        bool changed = false; // by the submission being replayed
+        bool changed = false;     // by the CPU since the last copy to read_back
+        bool gpu_changed = false; // by the submission being replayed, only used by the replay
         // Cached pools: guest bytes as last sent to the GPU, in chunks made on first use.
         std::vector<std::unique_ptr<u8[]>> cpu_copy;
     };
@@ -419,9 +441,11 @@ private:
 
     struct SubmittedBatch {
         u64 tick = 0;
-        vk::Fence fence;
+        std::shared_ptr<vk::Fence> fence; // a waiting thread keeps it alive
         OwnedCommandBuffer cmdbuf_alloc;
+        std::vector<OwnedCommandBuffer> started_parts; // submitted before it, same tick
         std::vector<vk::Buffer> transient_buffers;
+        bool done = false; // the replay may free what it holds
     };
 
     struct QueueEntry {
@@ -518,9 +542,16 @@ private:
 
     // Vulkan helpers
     u64 SafeCompletedTick() const noexcept;
+    /// The tick counts as unfinished from here until its batch is in flight or the replay gives up.
+    u64 BeginTick();
+    void AddInFlight(QueueEntry& queue, SubmittedBatch batch);
+    void AbandonTick() noexcept;
+    /// Notes finished submissions without freeing what they hold, so any thread may call it.
+    void NoteCompletions();
+    /// False when a submission up to target_tick is still unfinished after timeout_ns.
+    bool WaitForTick(u32 queue_id, u64 target_tick, u64 timeout_ns);
     void PollQueueCompletions(QueueEntry& queue);
     void WaitQueueTick(QueueEntry& queue, u64 target_tick);
-    bool WaitQueueTickTimed(QueueEntry& queue, u64 target_tick, u64 timeout_ns);
     void ReclaimDeferredResources(u64 completed_tick);
     void ReleaseFinalizedTextures();
     void EnsureImage(TextureEntry& tex);
@@ -539,6 +570,8 @@ private:
     void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                          const GuestMemoryView& mem);
     vk::Buffer CreatePoolBuffer(const MemoryPoolEntry& pool, Vulkan::MemoryUsage usage) const;
+    /// False when the range is not read back yet and may not grow.
+    bool InvalidatePool(u64 pool_vaddr, s64 offset, u64 size, bool grow, GuestMemoryView& mem);
     /// Makes [offset, offset + size) part of what is read back and waits for the first copy.
     void EnsureReadBack(MemoryPoolEntry& pool, u64 offset, u64 size);
     static void RecordReadBack(vk::CommandBuffer cmd, const MemoryPoolEntry& pool, u64 begin,
@@ -616,6 +649,19 @@ private:
     std::vector<DeviceEntry> m_devices;
     std::vector<QueueEntry> m_queues;
     std::vector<MemoryPoolEntry> m_pools;
+    /// Flushes and invalidates hold it shared, to add or remove a pool hold it alone. Taken after
+    /// m_mutex, never before.
+    mutable std::shared_mutex m_pools_mutex;
+    /// Guards the contents of a pool, which a flush may change during a replay. Taken after
+    /// m_pools_mutex, one at a time. Only a replay makes or reads vk_buffer without it.
+    std::array<std::mutex, 64> m_pool_contents;
+    std::mutex& ContentsLock(const MemoryPoolEntry& pool) {
+        return m_pool_contents[static_cast<std::size_t>(&pool - m_pools.data()) %
+                               m_pool_contents.size()];
+    }
+    /// Guards the ticks and the queues' in_flight and completed_tick. Taken last.
+    mutable std::mutex m_flight_mutex;
+    u64 m_recording_tick = 0;
     std::map<NvnBufferAddress, u32> m_pool_intervals; // gpu_base -> 1-based pool_id
     std::vector<BufferEntry> m_buffers;
     std::vector<u32> m_free_buffers; // ids: games make thousands of buffers per frame
@@ -641,8 +687,28 @@ private:
     struct HeldWork {
         u64 queue_vaddr = 0;
         std::vector<NvnCommandHandle> handles;
-        u64 sync_vaddr = 0; // a fence when set
+        u64 sync_vaddr = 0;   // a fence when set
+        u64 window_vaddr = 0; // a present when set
+        s32 texture_index = 0;
+        u64 checked_signals = 0; // m_cpu_signals when `waits` was found out
+        bool waits = false;
     };
+    /// Everything the queues must do, in order. m_work_mutex guards it, the events, the syncs and
+    /// the replay's owner. Taken before m_lists_mutex and m_flight_mutex, never while waiting.
+    mutable std::mutex m_work_mutex;
+    std::condition_variable_any m_work_changed;
+    u64 m_cpu_signals = 1;
+    u32 m_unfinished_presents = 0;
+    std::thread::id m_replay_owner{}; // may replay, and change what a replay uses
+    std::unique_ptr<GuestMemoryView> m_replay_memory;
+    void ReplayLoop(std::stop_token stop);
+    /// True when the next work waits for the guest CPU. Only for the owner, or without one.
+    bool FrontWaitsForCpu(const GuestMemoryView& mem);
+    bool IsReplayIdle(const GuestMemoryView& mem) {
+        return m_replay_owner == std::thread::id{} && (m_held_work.empty() || FrontWaitsForCpu(mem));
+    }
+    void AddWork(HeldWork work, bool force, GuestMemoryView& mem);
+    void ExecutePresent(u64 queue_vaddr, u64 window_vaddr, s32 texture_index, GuestMemoryView& mem);
     /// Most pools only hold textures and code, so a pool gets its buffer when the GPU first uses it.
     void EnsurePoolBuffer(MemoryPoolEntry& pool, const GuestMemoryView& mem);
     std::deque<HeldWork> m_held_work;
@@ -663,6 +729,7 @@ private:
 
     DirectNvnStats m_stats{};
     u64 m_counter = 0; // see CmdWriteMemory
+    std::jthread m_replay_thread; // last: it uses everything above
 };
 
 } // namespace VideoCore::DirectNvn
