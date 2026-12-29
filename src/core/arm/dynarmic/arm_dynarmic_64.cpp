@@ -22,6 +22,8 @@
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/arm/dynarmic/window_trace.h"
+#include "core/core.h"
+#include "video_core/direct_nvn/core_integration.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
@@ -65,6 +67,7 @@ DynarmicCallbacks64::DynarmicCallbacks64(ArmDynarmic64& parent, Kernel::KProcess
     : m_parent{parent}, m_memory(process->GetMemory())
     , m_process(process), m_debugger_enabled{parent.m_system.DebuggerEnabled()}
     , m_check_memory_access{m_debugger_enabled || !Settings::values.cpuopt_ignore_memory_aborts.GetValue()}
+    , m_direct_nvn{VideoCore::DirectNvn::IsDirectNvnEnabled()}
 {}
 
 u64 DynarmicCallbacks64::MemoryRead(u64 vaddr, size_t size) {
@@ -112,6 +115,13 @@ Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
 }
 
 std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
+    if (m_direct_nvn) [[unlikely]] {
+        if (auto* session = m_parent.m_system.GetDirectNvnSession()) {
+            if (auto insn = session->ReadCodeOverride(vaddr)) {
+                return insn;
+            }
+        }
+    }
     if (!m_memory.IsValidVirtualAddressRange(vaddr, sizeof(u32)))
         return std::nullopt;
     if (direct_code_reads) {
@@ -180,6 +190,46 @@ public:
     }
     void SetPstate(u32 value) override {
         m_jit.SetPstate(value);
+    }
+
+private:
+    Dynarmic::A64::Jit& m_jit;
+};
+
+class DirectNvnJitRegisters final : public VideoCore::DirectNvn::GuestRegisters {
+public:
+    explicit DirectNvnJitRegisters(Dynarmic::A64::Jit& jit) : m_jit{jit} {}
+    u64 GetX(int index) const override {
+        return m_jit.GetRegister(static_cast<std::size_t>(index));
+    }
+    void SetX(int index, u64 value) override {
+        m_jit.SetRegister(static_cast<std::size_t>(index), value);
+    }
+    u64 GetSP() const override { return m_jit.GetSP(); }
+    u64 GetPC() const override { return m_jit.GetPC(); }
+    void SetPC(u64 pc) override { m_jit.SetPC(pc); }
+    f32 GetF32(int index) const override {
+        const auto vec = m_jit.GetVector(static_cast<std::size_t>(index));
+        const u32 bits = static_cast<u32>(vec[0] & 0xFFFFFFFFULL);
+        f32 out = 0.0f;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    }
+    void SetF32(int index, f32 value) override {
+        u32 bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        m_jit.SetVector(static_cast<std::size_t>(index), {bits, 0});
+    }
+    f64 GetF64(int index) const override {
+        const auto vec = m_jit.GetVector(static_cast<std::size_t>(index));
+        f64 out = 0.0;
+        std::memcpy(&out, &vec[0], sizeof(out));
+        return out;
+    }
+    void SetF64(int index, f64 value) override {
+        u64 bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        m_jit.SetVector(static_cast<std::size_t>(index), {bits, 0});
     }
 
 private:
@@ -254,6 +304,14 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
             JitRegisters regs{*m_parent.m_jit};
             if (HostRoutines::OnBreakpoint(m_parent.m_system, *m_process, m_memory, regs, pc)) {
                 return;
+            }
+        }
+        if (m_direct_nvn) [[unlikely]] {
+            if (auto* session = m_parent.m_system.GetDirectNvnSession()) {
+                DirectNvnJitRegisters dn_regs{*m_parent.m_jit};
+                if (session->DispatchTrap(pc, dn_regs, m_memory)) {
+                    return;
+                }
             }
         }
     }

@@ -1,0 +1,44 @@
+# Direct NVN HLE — Next Session Continuation Prompt
+
+```text
+Continue developing Dekubi Ally's independent Direct NVN HLE layer (targeting Vulkan) in `C:\Users\User\projects\Fritchii` on branch `compute-stalls`.
+
+Read `NEXT-SESSION.txt`, `DIRECT_NVN_RESEARCH.md`, `DIRECT_NVN_ARCHITECTURE.md`, `API_COVERAGE.md`, `TEST_RESULTS.md`, `BENCHMARKS.md`, `docs/HANDOFF_gemini.md`, `AGENTS.md`, and `CLAUDE.md` first. Do not recreate branches, revert unrelated working tree changes, or repeat completed work.
+
+## Strict Rules
+1. Offline only. Do not access the internet or invoke external Gemini; record any external NVN ABI/format questions in `DIRECT_NVN_RESEARCH.md` for the owner.
+2. No push, publication, tags, remote branches, installs, or downloads without explicit owner approval.
+3. Clang-cl 22.1.8 + Ninja (`test-ninja/`) only (always invoke `vcvars64.bat` before `ninja -C test-ninja ...`). Never use MSVC `cl.exe`.
+4. Never touch `dekubi.exe.v115` or unrelated pre-existing working tree edits (`AGENTS.md`, `CLAUDE.md`, `global_memory_to_storage_buffer_pass.cpp`, `0400486024DEC000.ini`).
+5. Keep the existing LLE GPU renderer (`Tegra::GPU` + `Vulkan::RasterizerVulkan`) fully functional as the default and session-level fallback until Direct NVN passes all compatibility, visual parity, and A/B performance gates.
+6. Check `shared-pc-check` before heavy builds/runs; run automation in the background/headless.
+7. Use `stop-at-usage-limit`: check BOTH five-hour and weekly plan usage before every long step and every 30 minutes (if unavailable, say so once and checkpoint/update handoff after each finished piece). From 85%, start nothing long. At 90–95% or whenever stopping at a checkpoint, ALWAYS stop safely, stop only your own jobs, commit locally WIP if safe, update `docs/HANDOFF_gemini.md` and `NEXT-SESSION.txt`, and output the full continuation prompt in a code block.
+8. Use multiple independent offline subagents with non-overlapping ownership, one integration lead, no competing builds, and an independent read-only code reviewer for non-trivial changes. No unsupported compatibility, performance, or parity claims.
+
+## Primary Owner Targets
+- **The Legend of Zelda: Ocarina of Time (Switch 2):** `D:\Games\Nintendo Switch\Games\The Legend of Zelda - Ocarina of Time\The Legend of Zelda Ocarina of Time [0400486024DEC000][v131072].nup`
+- **Mario Kart World (Switch 2):** `D:\Games\Nintendo Switch\Games\Mario Kart World\base\exefs\main` (`0400C3F00006E000`, extracted RomFS — takes ~35s to index before boot)
+- **Fast commercial testbench:** *Hollow Knight: Silksong* (`D:\Games\Nintendo Switch\Games\Hollow Knight Silksong\Hollow Knight Silksong [010013C00E930000][v0].nsp`)
+
+## Verified Checkpoint (Phase 6e Complete — Switch 2 OoT Hooked, 10/10 Real Switch 2 Ampere Shaders Compiled, 204 NVN Procs)
+- **204 NVN functions** implemented at `[P]` level (`+34` procs: 29 measured Switch 2 OoT procs including `NVNprogramBuilder`, `NVNeventBuilder`/`NVNevent`, Switch 2 `NVNqueueBuilder`, `NVNtextureBuilder` individual setters + `GetStorageClass`, `NVNsampler` getters + `SetBorderColor`, `MemoryPoolMapVirtual`, `DeviceRegisterFastClearColor`, `CommandBufferGetCommand/ControlMemoryUsed`, plus 5 plural command-buffer binds: `BindTextures`, `BindSeparateTextures`, `BindSeparateSamplers`, `SetViewports`, `SetScissors`).
+- **Switch 2 *Ocarina of Time* (`0400486024DEC000`) milestone:**
+  - `FindAndHookBootstrapLoaders` hooks `nvnBootstrapLoader` and `nvnBootstrapLoaderInternal`; LLE disk pipeline cache preload is skipped when Direct NVN is active (boot cut from 39s -> 7.7s; LLE default untouched).
+  - `TranslateSwitch2GlslcAmpereToSpirv` (`ProgramCaptureState` + 128-byte Switch 2 native header + `Ampere::LowerToMaxwellWith` -> Maxwell -> SPIR-V -> `FindSpirvIdProblem`): **10/10 real Switch 2 OoT Ampere shaders compiled cleanly to `VkShaderModule`s with 0 failures and 0 unsupported NVN calls!**
+  - Remaining OoT blocker: after the 10th compiled shader + `nvnTextureInitialize(RG8, 160x560)`, a guest thread spins on `Unmapped Read32/WriteExclusive32 @ 0x0` (investigate what returned null during `Owl.nss` init).
+- **Silksong & ASTC decode:**
+  - Software ASTC (`114..141`) decompression via `Tegra::Texture::ASTC::Decompress` wired in `TextureWriteTexels` + `CmdCopyBufferToTexture`, and `CmdUpdateUniformBuffer` now mirrors to guest CPU memory so `sync_guest_buffer` never clobbers GPU-updated UBOs.
+  - Diagnosed `DRAW#10` / `DRAW#500` on Silksong: `TEX(st=1, cb=2, off=0x168, slot=0)` was `tid=0, sid=0` because plural `nvnCommandBufferBindTextures` / `BindSeparateTextures` / `BindSeparateSamplers` were missing (just added — ready to test!).
+- `ninja -C test-ninja direct_nvn_tests dekubi` PASS; `test-ninja\bin\direct_nvn_tests.exe` PASS (**1,896 assertions in 5 test cases**, `NORMAL_EXIT=0`, `VALIDATION_EXIT=0`, 0 DirectNVN validation errors).
+
+## Exact Unfinished Work (Resume Here — Phase 6f / Phase 7)
+1. **First Visible Non-Black Commercial Pixels (Silksong):**
+   - Run *Hollow Knight: Silksong* with `DEKUBI_DIRECT_NVN=1` and `DEKUBI_DIRECT_NVN_DUMP_FRAME` (now that plural `BindTextures`/`BindSeparateTextures`/`BindSeparateSamplers` are implemented) to check if `tid`/`sid` are now non-zero and `non_black > 0`!
+   - If still black, extract and bind GLSLC `c[1]` compiler constants from `NVNshaderData::control` (`0x98761234`) into a per-stage `vk::Buffer` on `ProgramEntry` and verify visual parity vs. LLE default.
+2. **Switch 2 *Ocarina of Time* (`0400486024DEC000`) & *Mario Kart World* (`0400C3F00006E000`):**
+   - Diagnose the null pointer causing `Unmapped Read32/WriteExclusive32 @ 0x0` in OoT Switch 2 (check `DeviceGetInteger` API major/minor version expected by Switch 2 `sdk`, plus `nvnTextureInitialize` / `nvnBufferMap` / `nvnMemoryPoolMap` return values) and drive OoT to live draws & presented frames!
+   - Run a 55-second diagnostic probe on *Mario Kart World* (`base\exefs\main`) to measure its Switch 2 NVN procs & Ampere shaders, and implement any missing measured calls.
+3. **Tests, Independent Review & Controlled A/B Benchmarks (Phase 7):**
+   - Add Catch2 tests in `direct_nvn_proof.cpp` for Switch 2 `ProgramBuilder`, `Event`, `SamplerGet*`, plural `BindTextures`, and software ASTC decode.
+   - Run controlled A/B benchmarks (LLE default vs. Direct NVN) under identical settings on OoT, MKW, and Silksong; record honest results in `BENCHMARKS.md` and `TEST_RESULTS.md`; run final independent read-only `code-reviewer` audit; keep LLE as default until all acceptance gates pass.
+```

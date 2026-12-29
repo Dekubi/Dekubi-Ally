@@ -82,11 +82,13 @@
 #include "hid_core/hid_core.h"
 #include "network/network.h"
 #include "core/hle/kernel/k_thread.h"
+#include "video_core/direct_nvn/core_integration.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_precompile.h"
 #include "video_core/renderer_base.h"
+#include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/video_core.h"
 
 namespace Core {
@@ -426,6 +428,22 @@ struct System::Impl {
         if (!gpu_core)
             return SystemResultStatus::ErrorVideoCore;
 
+        if (VideoCore::DirectNvn::IsDirectNvnEnabled() &&
+            Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan) {
+            if (auto* vk_renderer = dynamic_cast<Vulkan::RendererVulkan*>(&gpu_core->Renderer())) {
+                direct_nvn_session = std::make_unique<VideoCore::DirectNvn::DirectNvnSession>(
+                    vk_renderer->GetDevice(), vk_renderer->GetMemoryAllocator(),
+                    VideoCore::DirectNvn::DirectNvnSession::kDefaultTrampolineBase,
+                    &vk_renderer->GetQueueSubmitMutex());
+                direct_nvn_session->Runtime().SetPresentCallback(
+                    [vk_renderer](VkImage img, VkImageView view, VkFormat fmt, u32 w, u32 h) {
+                        vk_renderer->PresentDirectNvnImage(img, view, fmt, w, h);
+                        g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
+                    });
+                LOG_INFO(Core, "DirectNVN: opt-in HLE session initialized (LLE fallback retained)");
+            }
+        }
+
         audio_core.emplace(system);
 
         service_manager = std::make_shared<Service::SM::ServiceManager>(kernel);
@@ -546,6 +564,15 @@ struct System::Impl {
             ShutdownMainProcess();
             return init_result;
         }
+        if (direct_nvn_session) {
+            if (!direct_nvn_session->FindAndHookBootstrapLoaders(system)) {
+                LOG_WARNING(Core,
+                            "DirectNVN: nvnBootstrapLoader not found in loaded NSOs; falling back "
+                            "to LLE GPU emulation");
+                direct_nvn_session.reset();
+            }
+        }
+
         // Waiting for GPU before initializing CPU
         cpu_manager.Initialize();
 
@@ -673,6 +700,7 @@ struct System::Impl {
         audio_core.reset();
         Common::NoteShutdownProgress();
         Common::ShutdownWatch::Step("teardown: GPU and renderer (pipeline caches, Vulkan device)");
+        direct_nvn_session.reset();
         gpu_core.reset();
         Common::NoteShutdownProgress();
         Common::ShutdownWatch::Step("teardown: host1x, CPU manager, kernel");
@@ -758,6 +786,7 @@ struct System::Impl {
     std::optional<Tools::Freezer> memory_freezer;
     std::optional<Tools::RenderdocAPI> renderdoc_api;
     std::optional<Tegra::GPU> gpu_core;
+    std::unique_ptr<VideoCore::DirectNvn::DirectNvnSession> direct_nvn_session;
 
     std::array<Core::GPUDirtyMemoryManager, Core::Hardware::NUM_CPU_CORES> gpu_dirty_memory_managers;
     std::vector<std::vector<u8>> user_channel;
@@ -832,6 +861,10 @@ bool System::IsPaused() const {
 
 void System::ShutdownMainProcess() {
     impl->ShutdownMainProcess();
+}
+
+VideoCore::DirectNvn::DirectNvnSession* System::GetDirectNvnSession() noexcept {
+    return impl->direct_nvn_session.get();
 }
 
 bool System::IsShuttingDown() const {

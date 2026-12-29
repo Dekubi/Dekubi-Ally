@@ -406,18 +406,22 @@ void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat
         });
     }
 
-    const VkImageView image_view{*frame->image_view};
-    frame->framebuffer = dld.CreateFramebuffer({
-        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-        .renderPass = rd,
-        .attachmentCount = 1,
-        .pAttachments = &image_view,
-        .width = width,
-        .height = height,
-        .layers = 1,
-    });
+    if (rd != VK_NULL_HANDLE) {
+        const VkImageView image_view{*frame->image_view};
+        frame->framebuffer = dld.CreateFramebuffer({
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .renderPass = rd,
+            .attachmentCount = 1,
+            .pAttachments = &image_view,
+            .width = width,
+            .height = height,
+            .layers = 1,
+        });
+    } else {
+        frame->framebuffer = {};
+    }
 }
 
 void PresentManager::WaitPresent() {

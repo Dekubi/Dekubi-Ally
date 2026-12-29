@@ -1026,32 +1026,7 @@ bool DriverCachesPipelines(const Device& device) {
 }
 } // Anonymous namespace
 
-PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
-                             const Device& device_, Scheduler& scheduler_,
-                             DescriptorPool& descriptor_pool_,
-                             GuestDescriptorQueue& guest_descriptor_queue_,
-                             DescriptorBufferRing& descriptor_buffer_ring_,
-                             RenderPassCache& render_pass_cache_, BufferCache& buffer_cache_,
-                             TextureCache& texture_cache_, VideoCore::ShaderNotify& shader_notify_)
-    : VideoCommon::ShaderCache{device_memory_}, device{device_}, scheduler{scheduler_},
-      descriptor_pool{descriptor_pool_}, guest_descriptor_queue{guest_descriptor_queue_},
-      descriptor_buffer_ring{descriptor_buffer_ring_},
-      render_pass_cache{render_pass_cache_}, buffer_cache{buffer_cache_},
-      texture_cache{texture_cache_}, shader_notify{shader_notify_},
-      use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
-      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
-                                (!DriverCachesPipelines(device_) || AppCacheBesideDriver(device_))},
-      oot_visual_workaround{[] {
-          const char* value = std::getenv("EDEN_NX2_OOT_VISUAL_WORKAROUND");
-          return value != nullptr && std::string_view{value} == "1";
-      }()},
-      num_pipeline_workers{device.HasBrokenParallelShaderCompiling() ? 1ULL
-                                                                   : GetTotalPipelineWorkers(device)},
-      emission_budget{num_pipeline_workers},
-      workers(num_pipeline_workers,
-              "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
-      serialization_thread(1, "VkPipelineSerialization", {},
-                           Common::ThreadPlacement::Background) {
+Shader::Profile MakeShaderProfile(const Device& device) {
     const auto& float_control{device.FloatControlProperties()};
     const VkDriverId driver_id{device.GetDriverID()};
     const VkShaderStageFlags subgroup_stages{device.GetSubgroupSupportedStages()};
@@ -1073,7 +1048,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     if (driver_id == VK_DRIVER_ID_MESA_TURNIP) {
         supported_subgroup_stages &= ~(1u << static_cast<u32>(Shader::Stage::Geometry));
     }
-    profile = Shader::Profile{
+    return Shader::Profile{
         .supported_spirv = device.SupportedSpirvVersion(),
         .unified_descriptor_binding = true,
         .support_descriptor_aliasing = device.IsDescriptorAliasingSupported(),
@@ -1172,20 +1147,12 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
-    profile.support_cooperative_hmma =
-        device.IsCooperativeHmmaSupported() && TestCooperativeHmma(device);
-    profile.support_cooperative_hmma_16x16x16 =
-        !profile.support_cooperative_hmma && device.IsCooperativeHmma16x16x16Supported();
-    profile.support_cooperative_hmma_8x16x16 = !profile.support_cooperative_hmma &&
-                                               !profile.support_cooperative_hmma_16x16x16 &&
-                                               device.IsCooperativeHmma8x16x16Supported();
-    if (profile.support_cooperative_hmma_16x16x16) {
-        LOG_INFO(Render_Vulkan, "Guest tensor operations run on 16x16x16 cooperative matrices");
-    } else if (profile.support_cooperative_hmma_8x16x16) {
-        LOG_INFO(Render_Vulkan, "Guest tensor operations run on 8x16x16 cooperative matrices");
-    }
+}
 
-    host_info = Shader::HostTranslateInfo{
+Shader::HostTranslateInfo MakeHostTranslateInfo(const Device& device,
+                                                const Shader::Profile& profile) {
+    const VkDriverId driver_id{device.GetDriverID()};
+    Shader::HostTranslateInfo host_info{
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_per_stage_descriptor_sampled_images = device.GetMaxPerStageDescriptorSampledImages(),
         .max_per_stage_resources = device.GetMaxPerStageResources(),
@@ -1220,6 +1187,50 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .trim_lowered_geometry_passthrough = device.IsAmdDriver(),
     };
     host_info.ApplyDescriptorLimitPolicy();
+    return host_info;
+}
+
+PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
+                             const Device& device_, Scheduler& scheduler_,
+                             DescriptorPool& descriptor_pool_,
+                             GuestDescriptorQueue& guest_descriptor_queue_,
+                             DescriptorBufferRing& descriptor_buffer_ring_,
+                             RenderPassCache& render_pass_cache_, BufferCache& buffer_cache_,
+                             TextureCache& texture_cache_, VideoCore::ShaderNotify& shader_notify_)
+    : VideoCommon::ShaderCache{device_memory_}, device{device_}, scheduler{scheduler_},
+      descriptor_pool{descriptor_pool_}, guest_descriptor_queue{guest_descriptor_queue_},
+      descriptor_buffer_ring{descriptor_buffer_ring_},
+      render_pass_cache{render_pass_cache_}, buffer_cache{buffer_cache_},
+      texture_cache{texture_cache_}, shader_notify{shader_notify_},
+      use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
+      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+                                (!DriverCachesPipelines(device_) || AppCacheBesideDriver(device_))},
+      oot_visual_workaround{[] {
+          const char* value = std::getenv("EDEN_NX2_OOT_VISUAL_WORKAROUND");
+          return value != nullptr && std::string_view{value} == "1";
+      }()},
+      num_pipeline_workers{device.HasBrokenParallelShaderCompiling() ? 1ULL
+                                                                   : GetTotalPipelineWorkers(device)},
+      emission_budget{num_pipeline_workers},
+      workers(num_pipeline_workers,
+              "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
+      serialization_thread(1, "VkPipelineSerialization", {},
+                           Common::ThreadPlacement::Background) {
+    profile = MakeShaderProfile(device);
+    profile.support_cooperative_hmma =
+        device.IsCooperativeHmmaSupported() && TestCooperativeHmma(device);
+    profile.support_cooperative_hmma_16x16x16 =
+        !profile.support_cooperative_hmma && device.IsCooperativeHmma16x16x16Supported();
+    profile.support_cooperative_hmma_8x16x16 = !profile.support_cooperative_hmma &&
+                                               !profile.support_cooperative_hmma_16x16x16 &&
+                                               device.IsCooperativeHmma8x16x16Supported();
+    if (profile.support_cooperative_hmma_16x16x16) {
+        LOG_INFO(Render_Vulkan, "Guest tensor operations run on 16x16x16 cooperative matrices");
+    } else if (profile.support_cooperative_hmma_8x16x16) {
+        LOG_INFO(Render_Vulkan, "Guest tensor operations run on 8x16x16 cooperative matrices");
+    }
+
+    host_info = MakeHostTranslateInfo(device, profile);
 
     if (VideoCore::Nx2Debug::LightTableArrays()) {
         LOG_INFO(Render_Vulkan,

@@ -29,6 +29,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/direct_nvn/core_integration.h"
 #include "video_core/fritchii_occl_flag.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
@@ -10930,6 +10931,11 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
 void RasterizerVulkan::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                          const VideoCore::DiskResourceLoadCallback& callback) {
     ApplyOcarinaResolution(title_id);
+    if (VideoCore::DirectNvn::IsDirectNvnEnabled()) {
+        LOG_INFO(Render_Vulkan,
+                 "DirectNVN: skipping LLE disk pipeline cache preload while Direct NVN is active");
+        return;
+    }
     pipeline_cache.LoadDiskResources(title_id, stop_loading, callback);
 }
 

@@ -91,6 +91,7 @@ public:
     HostRoutines::Sites m_host_sites{};
     const bool m_debugger_enabled{};
     const bool m_check_memory_access{};
+    const bool m_direct_nvn{};
     static constexpr u64 MinimumRunCycles = 10000U;
 };
 
