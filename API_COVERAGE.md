@@ -40,7 +40,7 @@ Status of every name in `kProcTable`, compared with the switch in `GuestAbiDispa
 | `nvnCommandBufferSetLineWidth` | Only 1.0; other values are reported as unsupported. |
 | `nvnCommandBufferSetViewports`, `nvnCommandBufferSetScissors`, `nvnCommandBufferSetDepthRanges` | Only entry 0. |
 | `nvnCommandBufferReportCounter`, `nvnCommandBufferResetCounter`, `nvnCommandBufferSetRenderEnableConditional` | No real queries: a counter reports 1, reset does nothing, conditional rendering always draws. |
-| `nvnCommandBufferReportValue`, `nvnCommandBufferSignalEvent`, `nvnEventSignal` | Written by the CPU at record or submit time, not when the GPU reaches it. |
+| `nvnCommandBufferReportValue`, `nvnCommandBufferSignalEvent`, `nvnEventSignal` | Written by the CPU when the submission runs, not when the GPU reaches it. |
 | `nvnWindowSetCrop` | Stored, not applied. |
 | `nvnTextureBuilderGetZCullStorageSize`, `nvnTextureGetZCullStorageSize`, `nvnCommandBufferRestoreZCullData` | No ZCull: size 0, restore does nothing. |
 | `nvnTextureBuilderGetStorageClass`, `nvnQueueBuilderGetQueueMemorySize` | Returns a fixed value. |

@@ -250,6 +250,13 @@ struct CmdWriteMemory {
     bool is_timestamp = false; // the counter value stays 0, only the time counts
 };
 
+/// The GPU stops here until the event's value satisfies the wait.
+struct CmdWaitEvent {
+    u64 guest_vaddr = 0;
+    u32 value = 0;
+    bool at_least = false; // compare as a wrapping >=, not ==
+};
+
 struct CmdSetBlendColor {
     std::array<f32, 4> color{};
 };
@@ -316,6 +323,7 @@ using CommandToken = std::variant<
     CmdClearTexture,
     CmdCopyTextureToBuffer,
     CmdWriteMemory,
+    CmdWaitEvent,
     CmdSetBlendColor,
     CmdSetDepthRange,
     CmdSetRenderEnable,

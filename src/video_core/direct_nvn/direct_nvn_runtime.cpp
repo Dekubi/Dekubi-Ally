@@ -868,6 +868,7 @@ bool DirectNvnRuntime::QueueInitialize(u64 queue_vaddr, const QueueBuilderPod& b
 }
 
 void DirectNvnRuntime::QueueFinalize(u64 queue_vaddr, GuestMemoryView& mem) {
+    RunHeldWork(true, mem);
     const auto hdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     if (!hdr || hdr->id > m_queues.size()) {
         return;
@@ -978,7 +979,8 @@ void DirectNvnRuntime::QueueFlush(u64 queue_vaddr, const GuestMemoryView& mem) {
     PollQueueCompletions(q);
 }
 
-void DirectNvnRuntime::QueueFinish(u64 queue_vaddr, const GuestMemoryView& mem) {
+void DirectNvnRuntime::QueueFinish(u64 queue_vaddr, GuestMemoryView& mem) {
+    RunHeldWork(true, mem);
     const auto hdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     if (!hdr || hdr->id > m_queues.size()) {
         return;
@@ -1005,6 +1007,8 @@ void DirectNvnRuntime::SyncFinalize(u64 sync_vaddr, GuestMemoryView& mem) {
     }
     auto& s = m_syncs[hdr->id - 1];
     if (s.alive && s.generation == hdr->generation) {
+        std::erase_if(m_held_work,
+                      [&](const HeldWork& work) { return work.sync_vaddr == sync_vaddr; });
         s.alive = false;
         ClearHeader(sync_vaddr, mem);
     }
@@ -1012,6 +1016,15 @@ void DirectNvnRuntime::SyncFinalize(u64 sync_vaddr, GuestMemoryView& mem) {
 
 void DirectNvnRuntime::QueueFenceSync(u64 queue_vaddr, u64 sync_vaddr, SyncCondition, u32,
                                       GuestMemoryView& mem) {
+    if (!m_held_work.empty()) {
+        m_held_work.push_back({queue_vaddr, {}, sync_vaddr});
+        return;
+    }
+    ExecuteFenceSync(queue_vaddr, sync_vaddr, mem);
+}
+
+void DirectNvnRuntime::ExecuteFenceSync(u64 queue_vaddr, u64 sync_vaddr,
+                                        const GuestMemoryView& mem) {
     const auto qhdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     const auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem);
     if (!qhdr || !shdr || qhdr->id > m_queues.size() || shdr->id > m_syncs.size()) {
@@ -1051,8 +1064,17 @@ bool DirectNvnRuntime::QueueWaitSync(u64 queue_vaddr, u64 sync_vaddr, const Gues
     return true;
 }
 
-SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns,
-                                          const GuestMemoryView& mem) {
+SyncWaitResult DirectNvnRuntime::SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestMemoryView& mem) {
+    if (std::ranges::any_of(m_held_work, [&](const HeldWork& work) {
+            return work.sync_vaddr == sync_vaddr;
+        })) {
+        if (timeout_ns == 0) {
+            return SyncWaitResult::TimeoutExpired;
+        }
+        // shortcut: this thread cannot sleep until another one signals the event, so the work runs
+        // now. Upgrade when a game waits for a fence before it signals the event (see the log).
+        RunHeldWork(true, mem, sync_vaddr);
+    }
     const auto shdr = ReadAndVerifyHeader(sync_vaddr, Magic::Sync, mem);
     if (!shdr || shdr->id > m_syncs.size()) {
         return SyncWaitResult::Failed;
@@ -1103,46 +1125,56 @@ bool DirectNvnRuntime::MemoryPoolInitialize(u64 pool_vaddr, const MemoryPoolBuil
         pool.gpu_base = m_next_gpu_va;
         m_next_gpu_va += aligned_size;
 
-        const bool cpu_accessible = !HasFlag(builder.flags, MemoryPoolFlags::CpuNoAccess);
-        // Games read cached pools back, which is very slow from memory meant for uploads.
-        const bool cpu_cached = HasFlag(builder.flags, MemoryPoolFlags::CpuCached);
-        const Vulkan::MemoryUsage usage = !cpu_accessible ? Vulkan::MemoryUsage::DeviceLocal
-                                          : cpu_cached    ? Vulkan::MemoryUsage::Download
-                                                          : Vulkan::MemoryUsage::Upload;
-        pool.host_visible = cpu_accessible;
-
-        pool.vk_buffer = m_memory_allocator.CreateBuffer(
-            {
-                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                .pNext = nullptr,
-                .flags = 0,
-                .size = builder.size,
-                .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                .queueFamilyIndexCount = 0,
-                .pQueueFamilyIndices = nullptr,
-            },
-            usage);
-
-        // Initial upload of guest memory if CPU-accessible storage was supplied.
-        if (cpu_accessible && builder.storage_vaddr != 0) {
-            auto mapped = pool.vk_buffer.Mapped();
-            if (mapped.size() >= builder.size) {
-                mem.ReadBytes(builder.storage_vaddr, mapped.data(), builder.size);
-                pool.vk_buffer.Flush();
-                if (cpu_cached) {
-                    pool.cpu_copy.resize(Common::DivCeil(builder.size, kPoolChunk));
-                }
-            }
-        }
-
+        pool.host_visible = !HasFlag(builder.flags, MemoryPoolFlags::CpuNoAccess);
         m_pool_intervals.emplace(pool.gpu_base, id);
     }
 
     return WriteHeader(pool_vaddr, Magic::MemoryPool, id, pool.generation, mem);
+}
+
+void DirectNvnRuntime::EnsurePoolBuffer(MemoryPoolEntry& pool, const GuestMemoryView& mem) {
+    if (pool.vk_buffer) {
+        return;
+    }
+    // Games read cached pools back, which is very slow from memory meant for uploads.
+    const bool cpu_cached = HasFlag(pool.flags, MemoryPoolFlags::CpuCached);
+    const Vulkan::MemoryUsage usage = !pool.host_visible ? Vulkan::MemoryUsage::DeviceLocal
+                                      : cpu_cached       ? Vulkan::MemoryUsage::Download
+                                                         : Vulkan::MemoryUsage::Upload;
+    const VkBufferCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .size = pool.size,
+        .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+    };
+    try {
+        pool.vk_buffer = m_memory_allocator.CreateBuffer(info, usage);
+    } catch (const vk::Exception&) {
+        if (pool.host_visible) {
+            throw; // the allocator has already tried system memory
+        }
+        LOG_WARNING(Render_Vulkan, "DirectNVN: no video memory for a {} MiB pool, using system memory",
+                    pool.size >> 20);
+        pool.vk_buffer = m_memory_allocator.CreateBuffer(info, Vulkan::MemoryUsage::Upload);
+    }
+    if (!pool.host_visible || pool.guest_vaddr == 0) {
+        return;
+    }
+    const auto mapped = pool.vk_buffer.Mapped();
+    if (mapped.size() >= pool.size) {
+        mem.ReadBytes(pool.guest_vaddr, mapped.data(), pool.size);
+        pool.vk_buffer.Flush();
+        if (cpu_cached) {
+            pool.cpu_copy.resize(Common::DivCeil(pool.size, kPoolChunk));
+        }
+    }
 }
 
 void DirectNvnRuntime::MemoryPoolFinalize(u64 pool_vaddr, GuestMemoryView& mem) {
@@ -1317,6 +1349,17 @@ u32 DirectNvnRuntime::MemoryPoolGetFlags(u64 pool_vaddr, const GuestMemoryView& 
 }
 
 std::optional<DirectNvnRuntime::ResolvedBuffer> DirectNvnRuntime::ResolveGpuAddress(
+    NvnBufferAddress address, u64 access_size, const GuestMemoryView& mem) {
+    auto resolved = LocateGpuAddress(address, access_size);
+    if (resolved) {
+        auto& pool = m_pools[resolved->pool_id - 1];
+        EnsurePoolBuffer(pool, mem);
+        resolved->vk_buffer = *pool.vk_buffer;
+    }
+    return resolved;
+}
+
+std::optional<DirectNvnRuntime::ResolvedBuffer> DirectNvnRuntime::LocateGpuAddress(
     NvnBufferAddress address, u64 access_size) const {
     if (address == 0 || m_pool_intervals.empty()) {
         return std::nullopt;
@@ -1331,7 +1374,7 @@ std::optional<DirectNvnRuntime::ResolvedBuffer> DirectNvnRuntime::ResolveGpuAddr
         return std::nullopt;
     }
     const auto& pool = m_pools[pool_id - 1];
-    if (!pool.alive || !pool.vk_buffer || address < pool.gpu_base) {
+    if (!pool.alive || address < pool.gpu_base) {
         return std::nullopt;
     }
     const u64 offset = address - pool.gpu_base;
@@ -1340,7 +1383,7 @@ std::optional<DirectNvnRuntime::ResolvedBuffer> DirectNvnRuntime::ResolveGpuAddr
     }
     return ResolvedBuffer{
         .pool_id = pool_id,
-        .vk_buffer = *pool.vk_buffer,
+        .vk_buffer = pool.vk_buffer ? *pool.vk_buffer : VK_NULL_HANDLE,
         .offset = offset,
         .remaining_size = pool.size - offset,
     };
@@ -1816,7 +1859,14 @@ bool DirectNvnRuntime::TextureInitialize(u64 texture_vaddr, const TextureBuilder
     tex.storage_size = TextureBuilderGetStorageSize(builder);
     tex.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.image_info = image_info;
-    if (builder.packaged_data_vaddr != 0) {
+    const bool packaged_in_pool =
+        pool_id != 0 && pool_id <= m_pools.size() && m_pools[pool_id - 1].guest_vaddr != 0 &&
+        builder.packaged_data_vaddr == m_pools[pool_id - 1].guest_vaddr + tex.pool_offset &&
+        tex.pool_offset <= m_pools[pool_id - 1].size &&
+        tex.packaged_size <= m_pools[pool_id - 1].size - tex.pool_offset;
+    if (builder.packaged_data_vaddr != 0 && packaged_in_pool && tex.packaged_size != 0) {
+        // The first use reads the texels from the pool.
+    } else if (builder.packaged_data_vaddr != 0) {
         // The game may free its copy once the texture is initialized.
         tex.packaged_data.resize(tex.packaged_size);
         if (tex.packaged_data.empty() ||
@@ -2195,10 +2245,12 @@ void DirectNvnRuntime::FinalizeCommandHandle(NvnCommandHandle handle) {
 
 void DirectNvnRuntime::EventFinalize(u64 event_vaddr, GuestMemoryView& mem) {
     std::scoped_lock lock{m_mutex};
+    m_cpu_event_storage.erase(EventGetStorage(event_vaddr, mem));
     const auto hdr = ReadAndVerifyHeader(event_vaddr, Magic::Event, mem);
     if (hdr && hdr->id <= m_events.size() && m_events[hdr->id - 1].generation == hdr->generation) {
         m_events[hdr->id - 1].alive = false;
         ClearHeader(event_vaddr, mem);
+        RunHeldWork(false, mem);
     }
 }
 
@@ -2223,6 +2275,73 @@ u64 DirectNvnRuntime::EventGetStorage(u64 event_vaddr, const GuestMemoryView& me
         return 0;
     }
     return entry.guest_vaddr + offset;
+}
+
+void DirectNvnRuntime::EventSignal(u64 event_vaddr, u32 value, GuestMemoryView& mem) {
+    std::scoped_lock lock{m_mutex};
+    if (const u64 vaddr = EventGetStorage(event_vaddr, mem)) {
+        m_cpu_event_storage.insert(vaddr);
+        mem.Write(vaddr, value);
+        RunHeldWork(false, mem);
+    }
+}
+
+bool DirectNvnRuntime::WaitsForCpu(std::span<const NvnCommandHandle> handles,
+                                   const GuestMemoryView& mem) const {
+    if (m_cpu_event_storage.empty()) {
+        return false;
+    }
+    std::unordered_map<u64, u32> values; // written by earlier commands of this submission
+    const auto scan = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> bool {
+        const auto it = m_recorded_lists.find(handle);
+        if (it == m_recorded_lists.end() || depth > 8) {
+            return false;
+        }
+        for (const auto& token : it->second.tokens) {
+            if (const auto* call = std::get_if<CmdCallCommands>(&token)) {
+                for (const NvnCommandHandle called : call->handles) {
+                    if (self(self, called, depth + 1)) {
+                        return true;
+                    }
+                }
+            } else if (const auto* write = std::get_if<CmdWriteMemory>(&token)) {
+                values[write->guest_vaddr] = write->value;
+            } else if (const auto* wait = std::get_if<CmdWaitEvent>(&token);
+                       wait != nullptr && m_cpu_event_storage.contains(wait->guest_vaddr)) {
+                u32 current = wait->value;
+                if (const auto value = values.find(wait->guest_vaddr); value != values.end()) {
+                    current = value->second;
+                } else {
+                    mem.Read(wait->guest_vaddr, current);
+                }
+                if (wait->at_least ? static_cast<s32>(current - wait->value) < 0
+                                   : current != wait->value) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    return std::ranges::any_of(handles, [&](NvnCommandHandle h) { return scan(scan, h, 0); });
+}
+
+void DirectNvnRuntime::RunHeldWork(bool force, GuestMemoryView& mem, u64 until_sync) {
+    while (!m_held_work.empty()) {
+        if (WaitsForCpu(m_held_work.front().handles, mem)) {
+            if (!force) {
+                return;
+            }
+            LOG_WARNING(Render_Vulkan, "DirectNVN: ran a submission before its CPU event signal");
+        }
+        const HeldWork work = std::move(m_held_work.front());
+        m_held_work.pop_front();
+        if (work.sync_vaddr != 0) {
+            ExecuteFenceSync(work.queue_vaddr, work.sync_vaddr, mem);
+            force = force && work.sync_vaddr != until_sync;
+        } else {
+            ExecuteSubmission(work.queue_vaddr, work.handles, mem);
+        }
+    }
 }
 
 bool DirectNvnRuntime::ProgramInitializeFromBuilder(u64 program_vaddr,
@@ -2503,6 +2622,7 @@ WindowAcquireTextureResult DirectNvnRuntime::WindowAcquireTexture(u64 window_vad
 
 void DirectNvnRuntime::QueuePresentTexture(u64 queue_vaddr, u64 window_vaddr, s32 texture_index,
                                            GuestMemoryView& mem) {
+    RunHeldWork(true, mem);
     const auto qhdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
     const auto whdr = ReadAndVerifyHeader(window_vaddr, Magic::Window, mem);
     if (!qhdr || !whdr || qhdr->id > m_queues.size() || whdr->id > m_windows.size()) {
@@ -2955,7 +3075,7 @@ bool DirectNvnRuntime::TranslateProgram(ProgramEntry& prog, std::span<const Shad
             constexpr u64 kUCodeDataSphOffset = 0x30ULL;
             constexpr u64 kSphSize = 0x50ULL;
             constexpr u64 kMaxGlslcSliceBytes = 512ULL * 1024ULL;
-            const auto resolved = ResolveGpuAddress(sd.data, kUCodeDataSphOffset + kSphSize);
+            const auto resolved = LocateGpuAddress(sd.data, kUCodeDataSphOffset + kSphSize);
             if (!resolved) {
                 LOG_ERROR(Render_Vulkan,
                           "DirectNVN: GLSLC shader data GPU addr {:#x} not in any memory pool",
@@ -3948,8 +4068,26 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                            std::span<const NvnCommandHandle> handles,
                                            GuestMemoryView& mem) {
     std::scoped_lock lock{m_mutex};
+    if (num_commands <= 0) {
+        return;
+    }
+    handles = handles.first(std::min(static_cast<std::size_t>(num_commands), handles.size()));
+    // Guest memory is read when a submission runs, so data the game writes before it signals an
+    // event must be there first. It may signal only after this call returns.
+    // shortcut: one line for all queues. Upgrade to one per queue when a game polls another queue's
+    // fence before it signals.
+    if (!m_held_work.empty() || WaitsForCpu(handles, mem)) {
+        m_held_work.push_back({queue_vaddr, {handles.begin(), handles.end()}, 0});
+        return;
+    }
+    ExecuteSubmission(queue_vaddr, handles, mem);
+}
+
+void DirectNvnRuntime::ExecuteSubmission(u64 queue_vaddr,
+                                         std::span<const NvnCommandHandle> handles,
+                                         GuestMemoryView& mem) {
     const auto qhdr = ReadAndVerifyHeader(queue_vaddr, Magic::Queue, mem);
-    if (!qhdr || qhdr->id > m_queues.size() || num_commands <= 0) {
+    if (!qhdr || qhdr->id > m_queues.size()) {
         return;
     }
     auto& queue = m_queues[qhdr->id - 1];
@@ -4144,7 +4282,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
     };
 
     const auto guest_address_of = [&](NvnBufferAddress address, u64 size) -> u64 {
-        const auto resolved = ResolveGpuAddress(address, size);
+        const auto resolved = LocateGpuAddress(address, size);
         const u64 base = resolved ? m_pools[resolved->pool_id - 1].guest_vaddr : 0;
         return base != 0 ? base + resolved->offset : 0;
     };
@@ -4187,7 +4325,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
         return bound;
     };
     const auto read_gpu = [&](NvnBufferAddress address) -> std::optional<u64> {
-        const auto resolved = ResolveGpuAddress(address, sizeof(u32));
+        const auto resolved = LocateGpuAddress(address, sizeof(u32));
         u64 value = 0;
         if (!resolved || m_pools[resolved->pool_id - 1].guest_vaddr == 0 ||
             !mem.ReadBytes(m_pools[resolved->pool_id - 1].guest_vaddr + resolved->offset, &value,
@@ -4218,7 +4356,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
         }
         const auto read_pointer = [&](NvnBufferAddress from) -> u64 {
             u64 value = 0;
-            const auto holder = ResolveGpuAddress(from, sizeof(value));
+            const auto holder = LocateGpuAddress(from, sizeof(value));
             if (!holder || m_pools[holder->pool_id - 1].guest_vaddr == 0 ||
                 !mem.Read(m_pools[holder->pool_id - 1].guest_vaddr + holder->offset, value)) {
                 return 0;
@@ -4233,7 +4371,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
             address = read_pointer(address + rb.indirect_offset);
         }
         // The pointer carries no size: the shader may read to the end of the pool.
-        const auto target = ResolveGpuAddress(address, 1);
+        const auto target = LocateGpuAddress(address, 1);
         return target ? std::pair<NvnBufferAddress, u64>{address, target->remaining_size}
                       : std::pair<NvnBufferAddress, u64>{};
     };
@@ -4446,7 +4584,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                         : get_driver_constants();
                 } else if (const auto [address, size] = binding_memory(rb);
                            address != 0 && size > 0) {
-                    if (auto res = ResolveGpuAddress(address, size)) {
+                    if (auto res = ResolveGpuAddress(address, size, mem)) {
                         // shortcut: only 4 MiB behind a bare pointer are copied from uncached guest
                         // memory; copy what changed when a shader reads further there.
                         const bool sized = rb.source != BindingSource::UniformPointer &&
@@ -4514,7 +4652,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
     VkDeviceSize mesh_args_used = 0;
     const auto mesh_indirect_args =
         [&](NvnBufferAddress address) -> std::optional<std::pair<VkBuffer, VkDeviceSize>> {
-        const auto source = ResolveGpuAddress(address, sizeof(u32));
+        const auto source = ResolveGpuAddress(address, sizeof(u32), mem);
         if (!source) {
             return std::nullopt;
         }
@@ -4705,7 +4843,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                     const auto u = (rb.nvn_slot < bound_ubos[st].size()) ? bound_ubos[st][rb.nvn_slot]
                                                                          : std::pair<u64, u64>{0, 0};
                     std::array<f32, 4> f{};
-                    if (auto res = ResolveGpuAddress(u.first, sizeof(f))) {
+                    if (auto res = LocateGpuAddress(u.first, sizeof(f))) {
                         const auto& pool = m_pools[res->pool_id - 1];
                         if (pool.alive && pool.guest_vaddr != 0) {
                             mem.ReadBytes(pool.guest_vaddr + res->offset, f.data(), sizeof(f));
@@ -4724,7 +4862,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                 }
             }
             std::array<f32, 6> vf{};
-            if (auto res = ResolveGpuAddress(vertex_buffers[0].first, sizeof(vf))) {
+            if (auto res = LocateGpuAddress(vertex_buffers[0].first, sizeof(vf))) {
                 const auto& pool = m_pools[res->pool_id - 1];
                 if (pool.alive && pool.guest_vaddr != 0) {
                     mem.ReadBytes(pool.guest_vaddr + res->offset, vf.data(), sizeof(vf));
@@ -4757,7 +4895,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
         for (u32 i = 0; i < vertex_streams.count; ++i) {
             if (vertex_buffers[i].first != 0) {
                 if (auto resolved =
-                        ResolveGpuAddress(vertex_buffers[i].first, vertex_buffers[i].second)) {
+                        ResolveGpuAddress(vertex_buffers[i].first, vertex_buffers[i].second, mem)) {
                     sync_guest_buffer(*resolved, vertex_buffers[i].second);
                     cmd.BindVertexBuffer(i, resolved->vk_buffer, resolved->offset);
                 }
@@ -4778,7 +4916,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
 
         VkDescriptorBufferInfo ubo_info{*m_dummy_ubo, 0, 256};
         if (bound_ubo.first != 0 && bound_ubo.second > 0) {
-            if (auto resolved = ResolveGpuAddress(bound_ubo.first, bound_ubo.second)) {
+            if (auto resolved = ResolveGpuAddress(bound_ubo.first, bound_ubo.second, mem)) {
                 ubo_info = {resolved->vk_buffer, resolved->offset, bound_ubo.second};
             }
         }
@@ -4798,7 +4936,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
 
         VkDescriptorBufferInfo ssbo_info{*m_dummy_ubo, 0, 256};
         if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
-            if (auto resolved = ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second)) {
+            if (auto resolved = ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
                 ssbo_info = {resolved->vk_buffer, resolved->offset, bound_ssbo.second};
             }
         }
@@ -4857,8 +4995,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
                             });
     };
-    const std::size_t count =
-        std::min(static_cast<std::size_t>(num_commands), handles.size());
+    const std::size_t count = handles.size();
     const auto execute = [&](const auto& self, NvnCommandHandle handle, u32 depth) -> void {
         constexpr u32 kMaxCallDepth = 8;
         const auto it = m_recorded_lists.find(handle);
@@ -4882,7 +5019,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                         }
                     } else if constexpr (std::is_same_v<T, CmdClearBuffer>) {
                         end_render_pass();
-                        const auto resolved = ResolveGpuAddress(t.address, t.size);
+                        const auto resolved = ResolveGpuAddress(t.address, t.size, mem);
                         if (resolved && t.size >= 4 && resolved->offset % 4 == 0) {
                             sync_guest_buffer(*resolved, t.size); // before the GPU writes there
                             cmd.FillBuffer(resolved->vk_buffer, resolved->offset, t.size & ~3ULL,
@@ -4936,7 +5073,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                             const FormatBlock block = GetFormatBlock(tex->format);
                             const u64 size = static_cast<u64>(Common::DivCeil(width, block.width)) *
                                              Common::DivCeil(height, block.height) * block.bytes;
-                            const auto dst = ResolveGpuAddress(t.dst_address, size);
+                            const auto dst = ResolveGpuAddress(t.dst_address, size, mem);
                             if (dst) {
                                 sync_guest_buffer(*dst, size); // before the GPU writes there
                             }
@@ -5134,7 +5271,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                         polygon_state = t.state;
                     } else if constexpr (std::is_same_v<T, CmdUpdateUniformBuffer>) {
                         if (!t.data.empty()) {
-                            if (auto res = ResolveGpuAddress(t.dst_address, t.data.size())) {
+                            if (auto res = ResolveGpuAddress(t.dst_address, t.data.size(), mem)) {
                                 end_render_pass();
                                 vk::Buffer staging = m_memory_allocator.CreateBuffer(
                                     {
@@ -5241,8 +5378,8 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                     : (t.index_type == IndexType::UnsignedByte ? 1 : 2);
                             if (t.indirect != 0) {
                                 const auto args = ResolveGpuAddress(
-                                    t.indirect, sizeof(VkDrawIndexedIndirectCommand));
-                                const auto indices = ResolveGpuAddress(t.index_buffer, elem_size);
+                                    t.indirect, sizeof(VkDrawIndexedIndirectCommand), mem);
+                                const auto indices = ResolveGpuAddress(t.index_buffer, elem_size, mem);
                                 if (args && indices) {
                                     // shortcut: the GPU knows the index count, so only the first
                                     // 4 MiB of CPU-written indices are uploaded.
@@ -5259,7 +5396,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                 }
                             } else if (auto resolved = ResolveGpuAddress(
                                            t.index_buffer,
-                                           static_cast<u64>(t.count) * elem_size)) {
+                                           static_cast<u64>(t.count) * elem_size, mem)) {
                                 sync_guest_buffer(*resolved,
                                                   static_cast<u64>(t.count) * elem_size);
                                 cmd.BindIndexBuffer(resolved->vk_buffer, resolved->offset, vk_idx);
@@ -5306,7 +5443,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                         const u64 guest_bytes = static_cast<u64>(Common::DivCeil(w, block.width)) *
                                                 Common::DivCeil(h, block.height) * block.bytes *
                                                 slices;
-                        const auto resolved = ResolveGpuAddress(t.src_address, guest_bytes);
+                        const auto resolved = ResolveGpuAddress(t.src_address, guest_bytes, mem);
                         if (!resolved) {
                             return;
                         }
@@ -5375,8 +5512,8 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                         m_stats.direct_copies++;
                     } else if constexpr (std::is_same_v<T, CmdCopyBufferToBuffer>) {
                         end_render_pass();
-                        auto src = ResolveGpuAddress(t.src_address, t.size);
-                        auto dst = ResolveGpuAddress(t.dst_address, t.size);
+                        auto src = ResolveGpuAddress(t.src_address, t.size, mem);
+                        auto dst = ResolveGpuAddress(t.dst_address, t.size, mem);
                         if (src && dst && t.size > 0) {
                             sync_guest_buffer(*src, t.size);
                             sync_guest_buffer(*dst, t.size); // before the GPU writes there
@@ -5516,7 +5653,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
 
                             VkDescriptorBufferInfo ubo_info{*m_dummy_ubo, 0, 256};
                             if (bound_ubo.first != 0 && bound_ubo.second > 0) {
-                                if (auto res = ResolveGpuAddress(bound_ubo.first, bound_ubo.second)) {
+                                if (auto res = ResolveGpuAddress(bound_ubo.first, bound_ubo.second, mem)) {
                                     ubo_info = {res->vk_buffer, res->offset, bound_ubo.second};
                                 }
                             }
@@ -5526,7 +5663,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                             VkDescriptorBufferInfo ssbo_info{*m_dummy_ubo, 0, 256};
                             if (bound_ssbo.first != 0 && bound_ssbo.second > 0) {
                                 if (auto res =
-                                        ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second)) {
+                                        ResolveGpuAddress(bound_ssbo.first, bound_ssbo.second, mem)) {
                                     ssbo_info = {res->vk_buffer, res->offset, bound_ssbo.second};
                                 }
                             }
@@ -5580,7 +5717,7 @@ void DirectNvnRuntime::QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                                                    dset, {});
                             if (t.indirect == 0) {
                                 cmd.Dispatch(t.groups_x, t.groups_y, t.groups_z);
-                            } else if (const auto args = ResolveGpuAddress(t.indirect, 12)) {
+                            } else if (const auto args = ResolveGpuAddress(t.indirect, 12, mem)) {
                                 cmd.DispatchIndirect(args->vk_buffer, args->offset);
                             }
                             m_stats.direct_dispatches++;

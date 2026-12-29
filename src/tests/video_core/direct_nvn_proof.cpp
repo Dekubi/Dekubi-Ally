@@ -956,6 +956,57 @@ TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list l
     REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x800, stored));
     REQUIRE(stored == 0x1234);
     REQUIRE(s.Call("nvnEventGetValue", kEvent) == 0x1234);
+
+    // A submission waiting for a value only the CPU writes runs when nvnEventSignal writes it, and
+    // the fence behind it stays unsignaled until then.
+    constexpr u64 kWaitCmd = 0x2100'0900ULL;
+    constexpr u64 kWaitSync = 0x2100'0A00ULL;
+    constexpr u64 kReport = 0x900;
+    const auto report = [&] {
+        u32 value = 0;
+        REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kReport, value));
+        return value;
+    };
+    u64 last_handle = 0;
+    const auto submit_wait = [&](u32 reported, std::optional<u32> gpu_signal) {
+        s.Call("nvnEventSignal", kEvent, 0, 0);
+        s.BeginCommands(kWaitCmd);
+        if (gpu_signal) {
+            s.Call("nvnCommandBufferSignalEvent", kWaitCmd, kEvent, 0, 0, 0, *gpu_signal);
+        }
+        s.Call("nvnCommandBufferWaitEvent", kWaitCmd, kEvent, 0, 1);
+        s.Call("nvnCommandBufferReportValue", kWaitCmd, reported, pool_gpu + kReport);
+        last_handle = s.EndCommands(kWaitCmd);
+        REQUIRE(s.mem.Write(GuestSession::kHandles, last_handle));
+        s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+    };
+    REQUIRE(s.Call("nvnSyncInitialize", kWaitSync, GuestSession::kDevice) == NVN_TRUE);
+    submit_wait(7, std::nullopt);
+    s.Call("nvnQueueFenceSync", GuestSession::kQueue, kWaitSync);
+    REQUIRE(report() == 0);
+    REQUIRE(s.Call("nvnSyncWait", kWaitSync, 0) ==
+            static_cast<u64>(SyncWaitResult::TimeoutExpired));
+    s.Call("nvnEventSignal", kEvent, 0, 1);
+    REQUIRE(report() == 7);
+    REQUIRE(s.Call("nvnSyncWait", kWaitSync, NVN_WAIT_TIMEOUT_MAXIMUM) !=
+            static_cast<u64>(SyncWaitResult::Failed));
+    // A signal earlier in the same submission satisfies the wait, but only with the right value.
+    submit_wait(8, 1);
+    REQUIRE(report() == 8);
+    submit_wait(9, 0);
+    REQUIRE(report() == 8);
+    // Waiting for a held fence runs the work before it, and only that.
+    s.Call("nvnQueueFenceSync", GuestSession::kQueue, kWaitSync);
+    REQUIRE(s.mem.Write(GuestSession::kHandles, last_handle));
+    s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+    REQUIRE(s.Call("nvnSyncWait", kWaitSync, NVN_WAIT_TIMEOUT_MAXIMUM) !=
+            static_cast<u64>(SyncWaitResult::TimeoutExpired));
+    REQUIRE(report() == 9);
+    REQUIRE(s.mem.Write(GuestSession::kPoolStorage + kReport, u32{0}));
+    // Nothing may stay behind when the game waits for the queue.
+    s.Call("nvnQueueFinish", GuestSession::kQueue);
+    REQUIRE(report() == 9);
+
     s.Call("nvnEventFinalize", kEvent);
     REQUIRE(s.Call("nvnEventGetValue", kEvent) == 0);
 
@@ -1105,12 +1156,15 @@ TEST_CASE("Direct NVN guest ABI, narrow bool masking, and memory pool isolation"
     REQUIRE(gpu_addr != 0);
     REQUIRE(gpu_addr != kPoolStorage); // Distinct GPU VA vs guest CPU VA
 
-    const auto ok_res = runtime.ResolveGpuAddress(gpu_addr + 256, 128);
+    // The pool gets its buffer when the GPU first uses it, not for a lookup.
+    REQUIRE(runtime.LocateGpuAddress(gpu_addr + 256, 128)->vk_buffer == VK_NULL_HANDLE);
+    const auto ok_res = runtime.ResolveGpuAddress(gpu_addr + 256, 128, mem);
+    REQUIRE(ok_res->vk_buffer != VK_NULL_HANDLE);
     REQUIRE(ok_res.has_value());
     REQUIRE(ok_res->offset == 256);
-    REQUIRE_FALSE(runtime.ResolveGpuAddress(gpu_addr + 4096, 4).has_value()); // Out of bounds
+    REQUIRE_FALSE(runtime.ResolveGpuAddress(gpu_addr + 4096, 4, mem).has_value()); // Out of bounds
     REQUIRE_FALSE(
-        runtime.ResolveGpuAddress(gpu_addr + 256, ~u64{0} - 128).has_value()); // u64 overflow
+        runtime.ResolveGpuAddress(gpu_addr + 256, ~u64{0} - 128, mem).has_value()); // u64 overflow
 
     // Verify FlushMappedRange / InvalidateMappedRange reject u64 wrap-around safely (no OOB)
     const u64 fn_mp_flush =
@@ -1119,7 +1173,7 @@ TEST_CASE("Direct NVN guest ABI, narrow bool masking, and memory pool isolation"
 
     // Finalize and verify use-after-finalize returns 0 / nullopt
     guest.CallArm64(fn_mp_fin, mp);
-    REQUIRE_FALSE(runtime.ResolveGpuAddress(gpu_addr, 4).has_value());
+    REQUIRE_FALSE(runtime.ResolveGpuAddress(gpu_addr, 4, mem).has_value());
     REQUIRE(guest.CallArm64(fn_mp_addr, mp) == 0);
 }
 

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -58,7 +59,7 @@ public:
     void QueueSubmitCommands(u64 queue_vaddr, s32 num_commands,
                              std::span<const NvnCommandHandle> handles, GuestMemoryView& mem);
     void QueueFlush(u64 queue_vaddr, const GuestMemoryView& mem);
-    void QueueFinish(u64 queue_vaddr, const GuestMemoryView& mem);
+    void QueueFinish(u64 queue_vaddr, GuestMemoryView& mem);
     void QueueFenceSync(u64 queue_vaddr, u64 sync_vaddr, SyncCondition condition, u32 flags,
                         GuestMemoryView& mem);
     bool QueueWaitSync(u64 queue_vaddr, u64 sync_vaddr, const GuestMemoryView& mem);
@@ -67,7 +68,7 @@ public:
 
     bool SyncInitialize(u64 sync_vaddr, u64 device_vaddr, GuestMemoryView& mem);
     void SyncFinalize(u64 sync_vaddr, GuestMemoryView& mem);
-    SyncWaitResult SyncWait(u64 sync_vaddr, u64 timeout_ns, const GuestMemoryView& mem);
+    SyncWaitResult SyncWait(u64 sync_vaddr, u64 timeout_ns, GuestMemoryView& mem);
 
     // --- Memory Pools & Buffers ---
     bool MemoryPoolInitialize(u64 pool_vaddr, const MemoryPoolBuilderPod& builder,
@@ -129,6 +130,8 @@ public:
     void EventFinalize(u64 event_vaddr, GuestMemoryView& mem);
     /// Guest address of the event's value, 0 when the event is invalid.
     u64 EventGetStorage(u64 event_vaddr, const GuestMemoryView& mem) const;
+    /// nvnEventSignal: the guest CPU writes the event's value.
+    void EventSignal(u64 event_vaddr, u32 value, GuestMemoryView& mem);
     bool ProgramInitializeFromBuilder(u64 program_vaddr, const ProgramBuilderPod& builder,
                                       GuestMemoryView& mem);
     u64 CommandBufferGetCommandMemoryUsed(u64 cmd_vaddr, const GuestMemoryView& mem) const;
@@ -193,8 +196,11 @@ public:
         u64 offset = 0;
         u64 remaining_size = 0;
     };
-    std::optional<ResolvedBuffer> ResolveGpuAddress(NvnBufferAddress address,
-                                                    u64 access_size = 0) const;
+    std::optional<ResolvedBuffer> ResolveGpuAddress(NvnBufferAddress address, u64 access_size,
+                                                    const GuestMemoryView& mem);
+    /// The same without making the pool's buffer: for reading the guest's own memory.
+    std::optional<ResolvedBuffer> LocateGpuAddress(NvnBufferAddress address,
+                                                   u64 access_size) const;
 
     // --- Headless Presentation Readback & Live Emulator Presentation Bridge ---
     using PresentCallback = std::function<void(VkImage image, VkImageView view, VkFormat format,
@@ -593,6 +599,23 @@ private:
     u64 m_next_chunk_serial = 1;
     std::vector<SyncEntry> m_syncs;
     std::vector<EventEntry> m_events;
+    std::set<u64> m_cpu_event_storage; // guest addresses nvnEventSignal has written
+
+    /// A submission, or a fence behind one, held until the guest CPU signals an event it waits for.
+    struct HeldWork {
+        u64 queue_vaddr = 0;
+        std::vector<NvnCommandHandle> handles;
+        u64 sync_vaddr = 0; // a fence when set
+    };
+    /// Most pools only hold textures and code, so a pool gets its buffer when the GPU first uses it.
+    void EnsurePoolBuffer(MemoryPoolEntry& pool, const GuestMemoryView& mem);
+    std::deque<HeldWork> m_held_work;
+    bool WaitsForCpu(std::span<const NvnCommandHandle> handles, const GuestMemoryView& mem) const;
+    /// Runs held work up to the next unsignaled event; force also passes those, up to until_sync.
+    void RunHeldWork(bool force, GuestMemoryView& mem, u64 until_sync = 0);
+    void ExecuteSubmission(u64 queue_vaddr, std::span<const NvnCommandHandle> handles,
+                           GuestMemoryView& mem);
+    void ExecuteFenceSync(u64 queue_vaddr, u64 sync_vaddr, const GuestMemoryView& mem);
     std::vector<WindowEntry> m_windows;
 
     std::vector<std::pair<RenderPassKey, vk::RenderPass>> m_render_passes;

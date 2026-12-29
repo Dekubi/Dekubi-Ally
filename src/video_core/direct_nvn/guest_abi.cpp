@@ -1221,9 +1221,7 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     }
     case ProcId::EventSignal: {
         // (event, signalMode, value)
-        if (const u64 vaddr = runtime.EventGetStorage(x0, memory)) {
-            memory.Write(vaddr, NarrowU32(x2));
-        }
+        runtime.EventSignal(x0, NarrowU32(x2), memory);
         break;
     }
     case ProcId::VertexStreamStateSetDivisor: {
@@ -1931,10 +1929,16 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
                                        memory);
         break;
     }
-    // Hints, caches and Tegra-only features that cannot change what a correct frame looks like, and
-    // GPU waits that replaying in submission order already satisfies.
+    case ProcId::CommandBufferWaitEvent: {
+        // (cmdBuf, event*, waitMode, value); mode 0 waits for an equal value
+        if (const u64 vaddr = runtime.EventGetStorage(x1, memory)) {
+            runtime.CommandBufferPushToken(
+                x0, CmdWaitEvent{vaddr, NarrowU32(x3), NarrowU32(x2) != 0}, memory);
+        }
+        break;
+    }
+    // Hints, caches and Tegra-only features that cannot change what a correct frame looks like.
     case ProcId::CommandBufferResetCounter:
-    case ProcId::CommandBufferWaitEvent:
     case ProcId::CommandBufferSetCommandMemoryCallbackEnabled:
     case ProcId::CommandBufferSetRecordingMode:
     case ProcId::CommandBufferSetTiledCacheAction:
