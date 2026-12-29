@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/icl/interval_set.hpp>
+
 #include "common/common_types.h"
 #include "video_core/direct_nvn/command_buffer.h"
 #include "video_core/direct_nvn/guest_abi.h"
@@ -240,6 +242,16 @@ private:
         NvnBufferAddress gpu_base = 0;
         vk::Buffer vk_buffer;
         bool host_visible = false;
+        // System memory copy of what the game reads back: [read_begin, read_end) of the pool, copied
+        // after each submission that may have changed the pool. The CPU reads video memory far too slowly.
+        vk::Buffer read_back;
+        u64 read_begin = 0;
+        u64 read_end = 0;
+        u64 read_tick = 0;  // submission with the last copy
+        // CPU bytes that read_back only has once the submission with this tick is done (kNextTick:
+        // the next one). Until then guest memory is right and is not replaced.
+        std::map<u64, boost::icl::interval_set<u64>> sent;
+        bool changed = false; // by the submission being replayed
         // Cached pools: guest bytes as last sent to the GPU, in chunks made on first use.
         std::vector<std::unique_ptr<u8[]>> cpu_copy;
     };
@@ -522,8 +534,13 @@ private:
         Changed,  // and what the CPU changed since
         Flushed,  // everything, as the game asked
     };
-    static void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
+    void SyncPool(MemoryPoolEntry& pool, u64 offset, u64 size, PoolSync mode,
                          const GuestMemoryView& mem);
+    vk::Buffer CreatePoolBuffer(const MemoryPoolEntry& pool, Vulkan::MemoryUsage usage) const;
+    /// Makes [offset, offset + size) part of what is read back and waits for the first copy.
+    void EnsureReadBack(MemoryPoolEntry& pool, u64 offset, u64 size);
+    static void RecordReadBack(vk::CommandBuffer cmd, const MemoryPoolEntry& pool, u64 begin,
+                               u64 end);
     static void NoteCpuCopy(MemoryPoolEntry& pool, u64 offset, u64 size,
                             const GuestMemoryView& mem);
     /// Translates every stage of `prog`. `live` is null when nothing is bound yet.

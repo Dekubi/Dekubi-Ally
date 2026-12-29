@@ -262,6 +262,7 @@ void CollectReflectedBindings(const Shader::Info& info, ShaderStage stage, u32 b
                 .descriptor_count = 1,
                 .cbuf_index = sb.cbuf_index,
                 .cbuf_offset = sb.cbuf_offset,
+                .is_written = sb.is_written,
                 .indirect_offset = sb.indirect_offset,
                 .source = source,
             });
@@ -414,7 +415,8 @@ ShaderTranslationResult TranslateMaxwellBinaryToSpirv(ShaderStage stage, std::sp
     return result;
 }
 
-void CopyChangedBytes(std::span<const u8> now, std::span<u8> last, std::span<u8> out) {
+bool CopyChangedBytes(std::span<const u8> now, std::span<u8> last, std::span<u8> out) {
+    bool changed = false;
     constexpr std::size_t kBlock = 256;
     for (std::size_t at = 0; at < now.size(); at += kBlock) {
         const std::size_t size = (std::min)(kBlock, now.size() - at);
@@ -425,9 +427,11 @@ void CopyChangedBytes(std::span<const u8> now, std::span<u8> last, std::span<u8>
             const u8 byte = now[i]; // read once: a guest thread may be writing it
             if (byte != last[i]) {
                 out[i] = last[i] = byte;
+                changed = true;
             }
         }
     }
+    return changed;
 }
 
 std::optional<std::array<u32, 3>> MeshRegistersFromControl(std::span<const u8, 0x64> control) {

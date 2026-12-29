@@ -83,6 +83,9 @@ An independent read-only `code-reviewer` subagent audited all new Direct NVN fil
 ---
 
 ## 3b. Ocarina of Time (Switch 2) on Direct NVN, 2026-12-29, commit `0c7c320fb`
+- `d708bf3fa`: 20 cases, 5403 assertions pass, normally and once under the validation layer (same two messages). Walks with camera and
+  pause menu: Kakariko over 5,900 frames, a Castle Town shop over 5,700, no crash. One more Kakariko run went through a door and
+  ended 24 s into the loading screen, so that change of area is not confirmed.
 - `2444d49de`: 19 cases, 5000 assertions pass, normally and once under the validation layer (same two messages).
 - `0c7c320fb`: 18 cases, 4659 assertions pass, also 7 times in a row under `VK_LAYER_KHRONOS_validation`. The layer
   reports only `VUID-vkCreateDevice-ppEnabledExtensionNames-01387` and `VUID-vkDestroyDevice-device-05137`, as before.

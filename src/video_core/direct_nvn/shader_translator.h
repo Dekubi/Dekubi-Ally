@@ -57,6 +57,7 @@ struct ReflectedBinding {
     u32 descriptor_count = 1;
     u32 cbuf_index = 0;
     u32 cbuf_offset = 0;
+    bool is_written = false;
     u32 indirect_offset = ~0U; // the address is in the buffer found so far, at this offset
     BindingSource source = BindingSource::Bound;
     u64 data_address = 0;
@@ -178,7 +179,7 @@ struct LiveBindings {
 };
 
 /// Sends the bytes of `now` that differ from `last` to `out`, and brings `last` up to date.
-void CopyChangedBytes(std::span<const u8> now, std::span<u8> last, std::span<u8> out);
+bool CopyChangedBytes(std::span<const u8> now, std::span<u8> last, std::span<u8> out);
 
 /// SET_MESH_SHADER_A, SET_MESH_SHADER_B and SET_MESH_INIT_SHADER of a Switch 2 task or mesh
 /// shader, from its control section: 0x58 threads and task payload bytes (u16 each), 0x5F output

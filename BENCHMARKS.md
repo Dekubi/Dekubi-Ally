@@ -37,4 +37,9 @@ Kakariko Village doorway. Rates are from the presenter's 10-second reports, the 
 - Not comparing large unchanged buffers (`2444d49de`): same spot, two runs, last 50 s of each: 14 FPS, mean 70 to 71 ms
   (81.8 before), longest frame 396 and 427 ms. Memory use did not change. Still about 5 times slower than the default
   renderer. The second run also had a small report copy that was removed before the commit.
-- Castle Town, inside a shop, on that commit: about 16 FPS while walking (one run, no default renderer run to compare).
+- Memory pools in video memory instead of system memory (`d708bf3fa`): same spot, two runs, last 40 s of each: about 16 FPS, mean 62
+  and 64 ms (reports from 57 to 78 ms). Two runs of slightly different builds gave 18 FPS, 55 and 56 ms. Other programs were using
+  the GPU, so single runs vary. GPU timestamps: 55 ms of GPU work per frame before, 33 ms after, taken before the review
+  fixes and not repeated. Still about 4 times slower than the default renderer. Not tested on 4 GB video memory.
+  Walking on that commit: mostly about 20 FPS in Kakariko and in a Castle Town shop.
+- Castle Town, inside a shop, on `2444d49de`: about 16 FPS while walking (one run, no default renderer run to compare).

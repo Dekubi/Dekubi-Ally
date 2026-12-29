@@ -320,14 +320,13 @@ struct GuestSession {
     }
 
     /// Returns the pool's GPU address.
-    u64 InitPool(u64 size = kPoolSize) {
+    u64 InitPool(u64 size = kPoolSize, MemoryPoolFlags cpu = MemoryPoolFlags::CpuCached) {
         constexpr u64 kBuilder = 0x2100'0500ULL;
         Call("nvnMemoryPoolBuilderSetDefaults", kBuilder);
         Call("nvnMemoryPoolBuilderSetDevice", kBuilder, kDevice);
         Call("nvnMemoryPoolBuilderSetStorage", kBuilder, kPoolStorage, size);
         Call("nvnMemoryPoolBuilderSetFlags", kBuilder,
-             static_cast<u32>(MemoryPoolFlags::CpuCached) |
-                 static_cast<u32>(MemoryPoolFlags::GpuCached));
+             static_cast<u32>(cpu) | static_cast<u32>(MemoryPoolFlags::GpuCached));
         REQUIRE(Call("nvnMemoryPoolInitialize", kPool, kBuilder) == NVN_TRUE);
         return Call("nvnMemoryPoolGetBufferAddress", kPool);
     }
@@ -398,7 +397,7 @@ TEST_CASE("Direct NVN reflects a storage buffer behind a pointer", "[direct_nvn]
     info.storage_buffers_descriptors.push_back(
         {.cbuf_index = 0, .cbuf_offset = 0x770, .count = 1, .is_written = false, .indirect_offset = 0x10});
     info.storage_buffers_descriptors.push_back(
-        {.cbuf_index = 0, .cbuf_offset = 0x770, .count = 1, .is_written = false});
+        {.cbuf_index = 0, .cbuf_offset = 0x770, .count = 1, .is_written = true});
     std::vector<ReflectedBinding> bindings;
     CollectReflectedBindings(info, ShaderStage::Mesh, 0, true, true, {}, bindings);
     REQUIRE(bindings.size() == 2);
@@ -406,6 +405,8 @@ TEST_CASE("Direct NVN reflects a storage buffer behind a pointer", "[direct_nvn]
     REQUIRE(bindings[0].indirect_offset == 0x10);
     REQUIRE(bindings[1].nvn_slot == 0);
     REQUIRE(bindings[1].indirect_offset == ~0U);
+    REQUIRE_FALSE(bindings[0].is_written);
+    REQUIRE(bindings[1].is_written);
 }
 
 TEST_CASE("Direct NVN compute constants layout and driver storage records", "[direct_nvn][layout]") {
@@ -990,6 +991,60 @@ TEST_CASE("Direct NVN takes large ranges of a cached pool only when flushed", "[
     s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kEnd, 4);
     REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kEnd, value));
     REQUIRE(value == 4);
+
+    // What the game reads back follows both its own flushes and later submissions.
+    s.mem.Write(GuestSession::kPoolStorage + kDst, u32{5});
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, kDst, 4);
+    s.mem.Write(GuestSession::kPoolStorage + kDst, u32{0});
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kDst, 4);
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kDst, value));
+    REQUIRE(value == 5);
+    s.mem.Write(GuestSession::kPoolStorage, u32{6});
+    REQUIRE(copied(small_copy) == 6);
+
+    // A flush while the GPU works stays, whatever the copy of that submission had.
+    constexpr u64 kFlushed = kDst + (100ULL << 10);
+    s.mem.Write(GuestSession::kHandles, large_copy);
+    s.Call("nvnQueueSubmitCommands", GuestSession::kQueue, 1, GuestSession::kHandles);
+    s.Call("nvnQueueFlush", GuestSession::kQueue);
+    s.mem.Write(GuestSession::kPoolStorage + kFlushed, u32{7});
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, kFlushed, 4);
+    s.Call("nvnQueueFinish", GuestSession::kQueue);
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, kFlushed, 4);
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + kFlushed, value));
+    REQUIRE(value == 7);
+}
+
+TEST_CASE("Direct NVN reading back an uncached pool keeps what the CPU wrote",
+          "[direct_nvn][abi]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN uncached pool test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool(GuestSession::kPoolSize, MemoryPoolFlags::CpuUncached);
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferCopyBufferToBuffer", kCmd, pool_gpu, pool_gpu + 2048, 256, 0);
+    const u64 list = s.EndCommands(kCmd);
+    for (u32 round = 1; round <= 3; ++round) {
+        REQUIRE(s.mem.Write(GuestSession::kPoolStorage, round));
+        s.Submit(list);
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0, 4096);
+        for (const u64 offset : {0ULL, 2048ULL}) {
+            u32 value = 0;
+            REQUIRE(s.mem.Read(GuestSession::kPoolStorage + offset, value));
+            REQUIRE(value == round);
+        }
+    }
+
+    // Nothing copies a pool that is gone, though it was flushed after the last submission.
+    s.BeginCommands(kCmd);
+    const u64 empty = s.EndCommands(kCmd);
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0, 4096);
+    s.Call("nvnMemoryPoolFinalize", GuestSession::kPool);
+    s.Submit(empty);
 }
 
 TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list lifetime",
@@ -1871,6 +1926,20 @@ TEST_CASE("Direct NVN compute dispatch, buffer copy, barriers, coherency, and de
     REQUIRE(runtime.Stats().direct_copies == 1);
     REQUIRE(runtime.Stats().direct_dispatches == 1);
     REQUIRE(runtime.Stats().unsupported_calls == 0);
+
+    // The next submission's results are read back too.
+    std::array<u32, kCount> again{};
+    for (u32 i = 0; i < kCount; ++i) {
+        again[i] = i + 20U;
+    }
+    REQUIRE(mem.WriteBytes(kPoolStorage, again.data(), sizeof(again)));
+    guest.CallArm64(fn_q_submit, queue, 1, handles_arr);
+    guest.CallArm64(fn_q_finish, queue);
+    guest.CallArm64(fn_mp_inval, pool, 0x400, kCount * sizeof(u32));
+    REQUIRE(mem.ReadBytes(kPoolStorage + 0x400, output.data(), sizeof(output)));
+    for (u32 i = 0; i < kCount; ++i) {
+        REQUIRE(output[i] == (i + 20U) * 3U + 7U);
+    }
 
     // Queue another submit, finalize program & pool while in-flight, then finish cleanly!
     guest.CallArm64(fn_q_submit, queue, 1, handles_arr);
