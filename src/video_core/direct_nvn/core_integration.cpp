@@ -3,7 +3,10 @@
 
 #include "video_core/direct_nvn/core_integration.h"
 
+#include <chrono>
 #include <cstdlib>
+#include <thread>
+#include <exception>
 #include <limits>
 #include <map>
 
@@ -26,6 +29,11 @@ bool IsDirectNvnEnabled() noexcept {
 }
 
 CoreMemoryGuestView::CoreMemoryGuestView(Core::Memory::Memory& memory) : m_memory{memory} {}
+
+const u8* CoreMemoryGuestView::TryGetSpan(u64 vaddr, std::size_t size) const {
+    return m_memory.IsValidVirtualAddressRange(vaddr, size) ? m_memory.GetSpan(vaddr, size)
+                                                            : nullptr;
+}
 
 bool CoreMemoryGuestView::ReadBytes(u64 vaddr, void* dst, std::size_t size) const {
     if (size == 0) {
@@ -64,8 +72,10 @@ DirectNvnSession::DirectNvnSession(const Vulkan::Device& device,
                     "DirectNVN: diagnostic unimplemented-proc trap mode enabled (non-production)");
     }
     if (const char* trace = std::getenv("DEKUBI_DIRECT_NVN_TRACE");
-        trace != nullptr && trace[0] == '1') {
-        m_dispatcher.EnableCallTrace(true);
+        trace != nullptr && trace[0] >= '1' && trace[0] <= '9') {
+        // 1 traces from the start, a larger number from that many presented frames on.
+        const u64 after = std::strtoull(trace, nullptr, 10);
+        m_dispatcher.EnableCallTrace(true, after > 1 ? after : 0);
         LOG_INFO(Render_Vulkan, "DirectNVN: call trace logging enabled");
     }
 }
@@ -164,8 +174,32 @@ bool DirectNvnSession::DispatchTrap(u64 pc, GuestRegisters& regs, Core::Memory::
     if (!is_bootstrap && !m_table.ContainsAny(pc)) {
         return false;
     }
-    std::scoped_lock lock{m_trap_mutex};
     CoreMemoryGuestView view{memory};
+    // An exception here would unwind through the JIT and abort the emulator.
+    try {
+        std::chrono::steady_clock::time_point present_time{};
+        bool handled = false;
+        {
+            std::scoped_lock lock{m_trap_mutex};
+            handled = DispatchTrapLocked(pc, is_bootstrap, regs, view);
+            present_time = m_runtime.TakePresentTime();
+        }
+        // Other guest threads keep calling NVN while the presenting one waits for its interval.
+        if (present_time > std::chrono::steady_clock::now()) {
+            std::this_thread::sleep_until(present_time);
+        }
+        return handled;
+    } catch (const std::exception& ex) {
+        LOG_CRITICAL(Render_Vulkan, "DirectNVN: {} failed: {}",
+                     TrampolineTable::ProcName(m_table.ProcIdFromPC(pc)), ex.what());
+        regs.SetX(0, 0);
+        regs.SetPC(regs.GetX(30));
+        return true;
+    }
+}
+
+bool DirectNvnSession::DispatchTrapLocked(u64 pc, bool is_bootstrap, GuestRegisters& regs,
+                                          CoreMemoryGuestView& view) {
     if (is_bootstrap) {
         if (pc == m_bootstrap_internal_vaddr) {
             LOG_INFO(Render_Vulkan,

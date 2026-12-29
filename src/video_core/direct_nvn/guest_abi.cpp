@@ -263,6 +263,101 @@ constexpr std::array<ProcNameEntry, static_cast<std::size_t>(ProcId::Count) - 1>
     {ProcId::CommandBufferBindSeparateSamplers, "nvnCommandBufferBindSeparateSamplers"},
     {ProcId::CommandBufferSetViewports, "nvnCommandBufferSetViewports"},
     {ProcId::CommandBufferSetScissors, "nvnCommandBufferSetScissors"},
+    {ProcId::SamplerBuilderSetLodClamp, "nvnSamplerBuilderSetLodClamp"},
+    {ProcId::SamplerBuilderSetReductionFilter, "nvnSamplerBuilderSetReductionFilter"},
+    {ProcId::DeviceFinalizeCommandHandle, "nvnDeviceFinalizeCommandHandle"},
+    {ProcId::CommandBufferBindImages, "nvnCommandBufferBindImages"},
+    {ProcId::CommandBufferBindStorageBuffers, "nvnCommandBufferBindStorageBuffers"},
+    {ProcId::CommandBufferDrawElementsIndirect, "nvnCommandBufferDrawElementsIndirect"},
+    {ProcId::CommandBufferSetRasterizerDiscard, "nvnCommandBufferSetRasterizerDiscard"},
+    {ProcId::TextureGetStride, "nvnTextureGetStride"},
+    {ProcId::CommandBufferBindCoverageModulationTable, "nvnCommandBufferBindCoverageModulationTable"},
+    {ProcId::TextureViewSetDepthStencilMode, "nvnTextureViewSetDepthStencilMode"},
+    {ProcId::TextureViewGetDepthStencilMode, "nvnTextureViewGetDepthStencilMode"},
+    {ProcId::TextureViewGetFormat, "nvnTextureViewGetFormat"},
+    {ProcId::TextureViewGetSwizzle, "nvnTextureViewGetSwizzle"},
+    {ProcId::TextureGetDepthStencilMode, "nvnTextureGetDepthStencilMode"},
+    {ProcId::DeviceGetImageHandle, "nvnDeviceGetImageHandle"},
+    {ProcId::DeviceGetTexelFetchHandle, "nvnDeviceGetTexelFetchHandle"},
+    {ProcId::DeviceGetTimestampInNanoseconds, "nvnDeviceGetTimestampInNanoseconds"},
+    {ProcId::DeviceInstallDebugCallback, "nvnDeviceInstallDebugCallback"},
+    {ProcId::MemoryPoolBuilderGetFlags, "nvnMemoryPoolBuilderGetFlags"},
+    {ProcId::MemoryPoolBuilderGetSize, "nvnMemoryPoolBuilderGetSize"},
+    {ProcId::BufferInvalidateMappedRange, "nvnBufferInvalidateMappedRange"},
+    {ProcId::TextureBuilderGetFlags, "nvnTextureBuilderGetFlags"},
+    {ProcId::TextureBuilderGetWidth, "nvnTextureBuilderGetWidth"},
+    {ProcId::TextureBuilderGetHeight, "nvnTextureBuilderGetHeight"},
+    {ProcId::TextureBuilderSetPackagedTextureData, "nvnTextureBuilderSetPackagedTextureData"},
+    {ProcId::TextureGetWidth, "nvnTextureGetWidth"},
+    {ProcId::TextureGetHeight, "nvnTextureGetHeight"},
+    {ProcId::TextureGetDepth, "nvnTextureGetDepth"},
+    {ProcId::TextureGetSwizzle, "nvnTextureGetSwizzle"},
+    {ProcId::TextureGetTextureAddress, "nvnTextureGetTextureAddress"},
+    {ProcId::TextureInvalidateTexels, "nvnTextureInvalidateTexels"},
+    {ProcId::TextureViewSetFormat, "nvnTextureViewSetFormat"},
+    {ProcId::TextureViewSetSwizzle, "nvnTextureViewSetSwizzle"},
+    {ProcId::TextureViewGetLevels, "nvnTextureViewGetLevels"},
+    {ProcId::TextureViewGetLayers, "nvnTextureViewGetLayers"},
+    {ProcId::TextureViewGetTarget, "nvnTextureViewGetTarget"},
+    {ProcId::TexturePoolRegisterImage, "nvnTexturePoolRegisterImage"},
+    {ProcId::TexturePoolGetMemoryPool, "nvnTexturePoolGetMemoryPool"},
+    {ProcId::TexturePoolGetMemoryOffset, "nvnTexturePoolGetMemoryOffset"},
+    {ProcId::TexturePoolGetSize, "nvnTexturePoolGetSize"},
+    {ProcId::EventFinalize, "nvnEventFinalize"},
+    {ProcId::EventGetValue, "nvnEventGetValue"},
+    {ProcId::EventSignal, "nvnEventSignal"},
+    {ProcId::VertexStreamStateSetDivisor, "nvnVertexStreamStateSetDivisor"},
+    {ProcId::PolygonStateGetPolygonOffsetEnables, "nvnPolygonStateGetPolygonOffsetEnables"},
+    {ProcId::WindowSetNumActiveTextures, "nvnWindowSetNumActiveTextures"},
+    {ProcId::WindowSetPresentInterval, "nvnWindowSetPresentInterval"},
+    {ProcId::CommandBufferCallCommands, "nvnCommandBufferCallCommands"},
+    {ProcId::CommandBufferBindImage, "nvnCommandBufferBindImage"},
+    {ProcId::CommandBufferBindTexturesDeferred, "nvnCommandBufferBindTexturesDeferred"},
+    {ProcId::CommandBufferClearBuffer, "nvnCommandBufferClearBuffer"},
+    {ProcId::CommandBufferClearTexture, "nvnCommandBufferClearTexture"},
+    {ProcId::CommandBufferCopyTextureToBuffer, "nvnCommandBufferCopyTextureToBuffer"},
+    {ProcId::CommandBufferDispatchComputeIndirect, "nvnCommandBufferDispatchComputeIndirect"},
+    {ProcId::CommandBufferDrawArraysInstanced, "nvnCommandBufferDrawArraysInstanced"},
+    {ProcId::CommandBufferDrawElementsInstanced, "nvnCommandBufferDrawElementsInstanced"},
+    {ProcId::CommandBufferReportCounter, "nvnCommandBufferReportCounter"},
+    {ProcId::CommandBufferReportValue, "nvnCommandBufferReportValue"},
+    {ProcId::CommandBufferResetCounter, "nvnCommandBufferResetCounter"},
+    {ProcId::CommandBufferSetBlendColor, "nvnCommandBufferSetBlendColor"},
+    {ProcId::CommandBufferSetDepthRange, "nvnCommandBufferSetDepthRange"},
+    {ProcId::CommandBufferSetDepthRanges, "nvnCommandBufferSetDepthRanges"},
+    {ProcId::CommandBufferSetPrimitiveRestart, "nvnCommandBufferSetPrimitiveRestart"},
+    {ProcId::CommandBufferSetRenderEnable, "nvnCommandBufferSetRenderEnable"},
+    {ProcId::CommandBufferSetRenderEnableConditional, "nvnCommandBufferSetRenderEnableConditional"},
+    {ProcId::CommandBufferSignalEvent, "nvnCommandBufferSignalEvent"},
+    {ProcId::CommandBufferWaitEvent, "nvnCommandBufferWaitEvent"},
+    {ProcId::CommandBufferSetCommandMemoryCallbackEnabled, "nvnCommandBufferSetCommandMemoryCallbackEnabled"},
+    {ProcId::CommandBufferSetRecordingMode, "nvnCommandBufferSetRecordingMode"},
+    {ProcId::CommandBufferSetTiledCacheAction, "nvnCommandBufferSetTiledCacheAction"},
+    {ProcId::CommandBufferSetTiledCacheTileSize, "nvnCommandBufferSetTiledCacheTileSize"},
+    {ProcId::CommandBufferSetComputeOverlapMode, "nvnCommandBufferSetComputeOverlapMode"},
+    {ProcId::CommandBufferSetComputeWorkloadPriority, "nvnCommandBufferSetComputeWorkloadPriority"},
+    {ProcId::CommandBufferSetShaderScratchMemory, "nvnCommandBufferSetShaderScratchMemory"},
+    {ProcId::CommandBufferSetStencilCullCriteria, "nvnCommandBufferSetStencilCullCriteria"},
+    {ProcId::CommandBufferSetColorReductionEnable, "nvnCommandBufferSetColorReductionEnable"},
+    {ProcId::CommandBufferSetColorReductionThresholds, "nvnCommandBufferSetColorReductionThresholds"},
+    {ProcId::CommandBufferBindShadingRateImage, "nvnCommandBufferBindShadingRateImage"},
+    {ProcId::CommandBufferShadingRateImagePalette, "nvnCommandBufferShadingRateImagePalette"},
+    {ProcId::CommandBufferSetShadingRatePaletteMode, "nvnCommandBufferSetShadingRatePaletteMode"},
+    {ProcId::CommandBufferDrawMeshTasks, "nvnCommandBufferDrawMeshTasks"},
+    {ProcId::CommandBufferDrawMeshTasksIndirect, "nvnCommandBufferDrawMeshTasksIndirect"},
+    {ProcId::CommandBufferPushComputeConstants, "nvnCommandBufferPushComputeConstants"},
+    {ProcId::CommandBufferPushComputeConstantsDeferred, "nvnCommandBufferPushComputeConstantsDeferred"},
+    {ProcId::CommandBufferPushGraphicsConstants, "nvnCommandBufferPushGraphicsConstants"},
+    {ProcId::CommandBufferSetGeometryProcessingMode, "nvnCommandBufferSetGeometryProcessingMode"},
+    {ProcId::CommandBufferSetDepthBounds, "nvnCommandBufferSetDepthBounds"},
+    {ProcId::CommandBufferSetLineWidth, "nvnCommandBufferSetLineWidth"},
+    {ProcId::CommandBufferSetSampleMask, "nvnCommandBufferSetSampleMask"},
+    {ProcId::CommandBufferSetConservativeRasterMode, "nvnCommandBufferSetConservativeRasterMode"},
+    {ProcId::CommandBufferSetCopyRowStride, "nvnCommandBufferSetCopyRowStride"},
+    {ProcId::CommandBufferSetCopyImageStride, "nvnCommandBufferSetCopyImageStride"},
+    {ProcId::TextureBuilderGetSparseTileLayout, "nvnTextureBuilderGetSparseTileLayout"},
+    {ProcId::TextureReadTexels, "nvnTextureReadTexels"},
+    {ProcId::ProgramSetShadersExt, "nvnProgramSetShadersExt"},
 }};
 
 /// AAPCS64 narrow integer/boolean helpers: upper bits of xN are caller-unspecified.
@@ -412,9 +507,11 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     const u64 x5 = regs.GetX(5);
     const u64 lr = regs.GetX(30);
 
-    if (m_call_trace && id != ProcId::DeviceGetProcAddress) {
-        LOG_INFO(Render_Vulkan, "DirectNVN [TRACE]: {} (x0={:#x}, x1={:#x}, x2={:#x}, x3={:#x})",
-                 TrampolineTable::ProcName(id), x0, x1, x2, x3);
+    if (m_call_trace && id != ProcId::DeviceGetProcAddress &&
+        runtime.Stats().direct_presents >= m_trace_after_presents) {
+        LOG_INFO(Render_Vulkan,
+                 "DirectNVN [TRACE]: {} (x0={:#x}, x1={:#x}, x2={:#x}, x3={:#x}, lr={:#x})",
+                 TrampolineTable::ProcName(id), x0, x1, x2, x3, lr);
     }
 
     switch (id) {
@@ -460,6 +557,9 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         DeviceBuilderPod b{};
         const bool ok = memory.Read(x1, b) && runtime.DeviceInitialize(x0, b, memory);
         regs.SetX(0, ok ? NVN_TRUE : NVN_FALSE);
+        if (m_call_trace) {
+            LOG_INFO(Render_Vulkan, "DirectNVN [TRACE] DeviceInitialize result={}", ok);
+        }
         break;
     }
     case ProcId::DeviceFinalize: {
@@ -468,8 +568,10 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     }
     case ProcId::DeviceGetInteger: {
         s32 value = 0;
-        if (runtime.DeviceGetInteger(x0, NarrowU32(x1), value, memory)) {
-            memory.Write(x2, value);
+        const bool ok = runtime.DeviceGetInteger(x0, NarrowU32(x1), value, memory);
+        const bool written = ok && memory.Write(x2, value);
+        if (m_call_trace) {
+            LOG_INFO(Render_Vulkan, "DirectNVN [TRACE] DeviceGetInteger pname={} ok={} written={} value={}", x1, ok, written, value);
         }
         break;
     }
@@ -836,7 +938,15 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         break;
     }
     case ProcId::TextureBuilderSetPackagedTextureLayout: {
-        // Direct NVN manages optimal host VkImage layouts internally.
+        // The part of a BNTX texture record from its layout word on: log2 block height, 6 words,
+        // size, alignment, swizzle, dimension.
+        TextureBuilderPod b{};
+        std::array<u32, 8> words{};
+        if (memory.Read(x0, b) && memory.Read(x1, words)) {
+            b.packaged_block_height_log2 = words[0] & 7U;
+            b.packaged_size = words[7];
+            memory.Write(x0, b);
+        }
         break;
     }
     case ProcId::TextureBuilderSetStorage: {
@@ -926,9 +1036,9 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     case ProcId::TextureViewSetLevels: {
         TextureViewPod v{};
         if (memory.Read(x0, v)) {
-            v.min_level = NarrowU32(x1);
-            v.num_levels = NarrowU32(x2);
-            v.flags |= 1U << 0;
+            v.min_level = static_cast<u8>(x1);
+            v.num_levels = static_cast<u8>(x2);
+            v.flags |= ViewHasLevels;
             memory.Write(x0, v);
         }
         break;
@@ -936,18 +1046,213 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     case ProcId::TextureViewSetLayers: {
         TextureViewPod v{};
         if (memory.Read(x0, v)) {
-            v.min_layer = NarrowU32(x1);
-            v.num_layers = NarrowU32(x2);
-            v.flags |= 1U << 1;
+            v.min_layer = static_cast<u16>(x1);
+            v.num_layers = static_cast<u16>(x2);
+            v.flags |= ViewHasLayers;
             memory.Write(x0, v);
         }
+        break;
+    }
+    case ProcId::TextureViewSetFormat: {
+        TextureViewPod v{};
+        if (memory.Read(x0, v)) {
+            v.format = static_cast<u16>(x1);
+            v.flags |= ViewHasFormat;
+            memory.Write(x0, v);
+        }
+        break;
+    }
+    case ProcId::TextureViewSetSwizzle: {
+        TextureViewPod v{};
+        if (memory.Read(x0, v)) {
+            v.swizzle = {static_cast<u8>(x1), static_cast<u8>(x2), static_cast<u8>(x3),
+                         static_cast<u8>(x4)};
+            v.flags |= ViewHasSwizzle;
+            memory.Write(x0, v);
+        }
+        break;
+    }
+    case ProcId::TextureViewSetDepthStencilMode: {
+        TextureViewPod v{};
+        if (memory.Read(x0, v)) {
+            v.depth_stencil_mode = static_cast<u8>(x1);
+            v.flags |= ViewHasDepthStencilMode;
+            memory.Write(x0, v);
+        }
+        break;
+    }
+    case ProcId::TextureViewGetFormat:
+    case ProcId::TextureViewGetDepthStencilMode: {
+        TextureViewPod v{};
+        const bool format = id == ProcId::TextureViewGetFormat;
+        const bool set = memory.Read(x0, v) &&
+                         (v.flags & (format ? ViewHasFormat : ViewHasDepthStencilMode)) != 0;
+        if (set) {
+            memory.Write(x1, format ? u32{v.format} : u32{v.depth_stencil_mode});
+        }
+        regs.SetX(0, set ? NVN_TRUE : NVN_FALSE);
+        break;
+    }
+    case ProcId::TextureViewGetSwizzle: {
+        TextureViewPod v{};
+        const bool set = memory.Read(x0, v) && (v.flags & ViewHasSwizzle) != 0;
+        if (set) {
+            const std::array<u64, 4> out{x1, x2, x3, x4};
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                memory.Write(out[i], u32{v.swizzle[i]});
+            }
+        }
+        regs.SetX(0, set ? NVN_TRUE : NVN_FALSE);
+        break;
+    }
+    case ProcId::TextureViewGetLevels:
+    case ProcId::TextureViewGetLayers:
+    case ProcId::TextureViewGetTarget: {
+        // (view, out...) -> whether the guest set the field
+        TextureViewPod v{};
+        const u32 flag = id == ProcId::TextureViewGetLevels   ? ViewHasLevels
+                         : id == ProcId::TextureViewGetLayers ? ViewHasLayers
+                                                              : ViewHasTarget;
+        const bool set = memory.Read(x0, v) && (v.flags & flag) != 0;
+        if (set && id == ProcId::TextureViewGetTarget) {
+            memory.Write(x1, static_cast<u32>(v.target));
+        } else if (set) {
+            const bool levels = id == ProcId::TextureViewGetLevels;
+            memory.Write(x1, levels ? u32{v.min_level} : u32{v.min_layer});
+            memory.Write(x2, levels ? u32{v.num_levels} : u32{v.num_layers});
+        }
+        regs.SetX(0, set ? NVN_TRUE : NVN_FALSE);
+        break;
+    }
+    case ProcId::TextureBuilderSetPackagedTextureData: {
+        TextureBuilderPod b{};
+        if (memory.Read(x0, b)) {
+            b.packaged_data_vaddr = x1;
+            memory.Write(x0, b);
+        }
+        break;
+    }
+    case ProcId::TextureBuilderGetFlags:
+    case ProcId::TextureBuilderGetWidth:
+    case ProcId::TextureBuilderGetHeight: {
+        TextureBuilderPod b{};
+        memory.Read(x0, b);
+        regs.SetX(0, id == ProcId::TextureBuilderGetFlags   ? b.flags
+                     : id == ProcId::TextureBuilderGetWidth ? b.width
+                                                            : b.height);
+        break;
+    }
+    case ProcId::TextureGetWidth:
+    case ProcId::TextureGetHeight:
+    case ProcId::TextureGetDepth:
+    case ProcId::TextureGetTextureAddress: {
+        const auto info = runtime.TextureGetInfo(x0, memory).value_or(DirectNvnRuntime::TextureInfo{});
+        regs.SetX(0, id == ProcId::TextureGetWidth    ? info.width
+                     : id == ProcId::TextureGetHeight ? info.height
+                     : id == ProcId::TextureGetDepth  ? info.depth
+                                                      : info.gpu_address);
+        break;
+    }
+    case ProcId::TextureGetStride: {
+        const auto info = runtime.TextureGetInfo(x0, memory);
+        regs.SetX(0, info ? info->stride : 0U);
+        break;
+    }
+    case ProcId::TextureGetDepthStencilMode: {
+        const auto info = runtime.TextureGetInfo(x0, memory);
+        regs.SetX(0, info ? info->depth_stencil_mode : 0U);
+        break;
+    }
+    case ProcId::TextureGetSwizzle: {
+        // (texture, r*, g*, b*, a*)
+        if (const auto info = runtime.TextureGetInfo(x0, memory)) {
+            const std::array<u64, 4> out{x1, x2, x3, x4};
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (out[i] != 0) {
+                    memory.Write(out[i], static_cast<u32>(info->swizzle[i]));
+                }
+            }
+        }
+        break;
+    }
+    case ProcId::DeviceGetImageHandle:
+    case ProcId::DeviceGetTexelFetchHandle: {
+        regs.SetX(0, NarrowU32(x1));
+        break;
+    }
+    case ProcId::DeviceGetTimestampInNanoseconds: {
+        // (device, const NVNcounterData*); reports already store nanoseconds
+        u64 timestamp = 0;
+        memory.Read(x1 + sizeof(u64), timestamp);
+        regs.SetX(0, timestamp);
+        break;
+    }
+    case ProcId::MemoryPoolBuilderGetFlags:
+    case ProcId::MemoryPoolBuilderGetSize: {
+        MemoryPoolBuilderPod b{};
+        memory.Read(x0, b);
+        regs.SetX(0, id == ProcId::MemoryPoolBuilderGetFlags ? b.flags : b.size);
+        break;
+    }
+    case ProcId::BufferInvalidateMappedRange: {
+        runtime.BufferInvalidateMappedRange(x0, static_cast<s64>(x1), x2, memory);
+        break;
+    }
+    case ProcId::TexturePoolGetMemoryPool:
+    case ProcId::TexturePoolGetMemoryOffset:
+    case ProcId::TexturePoolGetSize: {
+        const auto info = runtime.TexturePoolGetInfo(x0, memory);
+        regs.SetX(0, id == ProcId::TexturePoolGetMemoryPool     ? info.mem_pool_vaddr
+                     : id == ProcId::TexturePoolGetMemoryOffset ? static_cast<u64>(info.offset)
+                                                                : info.num_descriptors);
+        break;
+    }
+    case ProcId::EventFinalize: {
+        runtime.EventFinalize(x0, memory);
+        break;
+    }
+    case ProcId::EventGetValue: {
+        u32 value = 0;
+        if (const u64 vaddr = runtime.EventGetStorage(x0, memory)) {
+            memory.Read(vaddr, value);
+        }
+        regs.SetX(0, value);
+        break;
+    }
+    case ProcId::EventSignal: {
+        // (event, signalMode, value)
+        if (const u64 vaddr = runtime.EventGetStorage(x0, memory)) {
+            memory.Write(vaddr, NarrowU32(x2));
+        }
+        break;
+    }
+    case ProcId::VertexStreamStateSetDivisor: {
+        VertexStreamStatePod s{};
+        if (memory.Read(x0, s)) {
+            s.divisor = NarrowU32(x1);
+            memory.Write(x0, s);
+        }
+        break;
+    }
+    case ProcId::PolygonStateGetPolygonOffsetEnables: {
+        PolygonStatePod s{};
+        memory.Read(x0, s);
+        regs.SetX(0, s.offset_enables);
+        break;
+    }
+    case ProcId::WindowSetNumActiveTextures: {
+        runtime.WindowSetNumActiveTextures(x0, NarrowS32(x1), memory);
+        break;
+    }
+    case ProcId::WindowSetPresentInterval: {
+        runtime.WindowSetPresentInterval(x0, NarrowS32(x1), memory);
         break;
     }
     case ProcId::TextureViewSetTarget: {
         TextureViewPod v{};
         if (memory.Read(x0, v)) {
-            v.target = NarrowU32(x1);
-            v.flags |= 1U << 2;
+            v.target = static_cast<u8>(x1);
+            v.flags |= ViewHasTarget;
             memory.Write(x0, v);
         }
         break;
@@ -1009,6 +1314,23 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         }
         break;
     }
+    case ProcId::SamplerBuilderSetLodClamp: {
+        SamplerBuilderPod b{};
+        if (memory.Read(x0, b)) {
+            b.min_lod = regs.GetF32(0);
+            b.max_lod = regs.GetF32(1);
+            memory.Write(x0, b);
+        }
+        break;
+    }
+    case ProcId::SamplerBuilderSetReductionFilter: {
+        SamplerBuilderPod b{};
+        if (memory.Read(x0, b)) {
+            b.reduction_filter = static_cast<u8>(NarrowU32(x1));
+            memory.Write(x0, b);
+        }
+        break;
+    }
     case ProcId::SamplerInitialize: {
         SamplerBuilderPod b{};
         const bool ok = memory.Read(x1, b) && runtime.SamplerInitialize(x0, b, memory);
@@ -1030,9 +1352,14 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         runtime.TexturePoolFinalize(x0, memory);
         break;
     }
+    case ProcId::TexturePoolRegisterImage:
     case ProcId::TexturePoolRegisterTexture: {
         // (pool, id, texture, view)
-        runtime.TexturePoolRegisterTexture(x0, NarrowS32(x1), x2, memory);
+        TextureViewPod view{};
+        if (x3 != 0) {
+            memory.Read(x3, view);
+        }
+        runtime.TexturePoolRegisterTexture(x0, NarrowS32(x1), x2, memory, view);
         break;
     }
     case ProcId::SamplerPoolInitialize: {
@@ -1136,12 +1463,18 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         runtime.ProgramFinalize(x0, memory);
         break;
     }
+    case ProcId::ProgramSetShadersExt:
     case ProcId::ProgramSetShaders: {
+        // The Ext records append one pointer to NVNshaderData.
+        const u64 stride = sizeof(ShaderDataGuest) +
+                           (id == ProcId::ProgramSetShadersExt ? sizeof(u64) : 0);
         const s32 count = NarrowS32(x1);
         std::vector<ShaderDataGuest> stages;
         if (count > 0 && count <= 6) {
             stages.resize(static_cast<std::size_t>(count));
-            memory.ReadBytes(x2, stages.data(), stages.size() * sizeof(ShaderDataGuest));
+            for (std::size_t i = 0; i < stages.size(); ++i) {
+                memory.Read(x2 + i * stride, stages[i]);
+            }
         }
         const bool ok = runtime.ProgramSetShaders(x0, count, stages, memory);
         regs.SetX(0, ok ? NVN_TRUE : NVN_FALSE);
@@ -1425,6 +1758,200 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         regs.SetX(0, runtime.CommandBufferIsRecording(x0, memory) ? NVN_TRUE : NVN_FALSE);
         break;
     }
+    case ProcId::CommandBufferCallCommands: {
+        // (cmdBuf, count, const NVNcommandHandle* handles)
+        CmdCallCommands tok{};
+        const s32 count = NarrowS32(x1);
+        if (count > 0 && count <= 4096 && x2 != 0) {
+            tok.handles.resize(static_cast<std::size_t>(count));
+            if (memory.ReadBytes(x2, tok.handles.data(), tok.handles.size() * sizeof(u64))) {
+                runtime.CommandBufferPushToken(x0, std::move(tok), memory);
+            }
+        }
+        break;
+    }
+    case ProcId::CommandBufferBindImage: {
+        CmdBindImage tok{static_cast<ShaderStage>(NarrowU32(x1)), NarrowU32(x2), x3};
+        runtime.CommandBufferPushToken(x0, tok, memory);
+        break;
+    }
+    case ProcId::CommandBufferBindImages: {
+        // (cmdBuf, stage, first, count, const NVNimageHandle* handles)
+        const u32 count = std::min(NarrowU32(x3), 64U);
+        for (u32 i = 0; i < count; ++i) {
+            CmdBindImage tok{static_cast<ShaderStage>(NarrowU32(x1)), NarrowU32(x2) + i, 0};
+            if (memory.Read(x4 + i * sizeof(u64), tok.handle)) {
+                runtime.CommandBufferPushToken(x0, tok, memory);
+            }
+        }
+        break;
+    }
+    case ProcId::CommandBufferDrawElementsIndirect: {
+        // (cmdBuf, mode, type, indexBuffer, indirectBuffer)
+        CmdDrawElements tok{};
+        tok.mode = static_cast<DrawPrimitive>(NarrowU32(x1));
+        tok.index_type = static_cast<IndexType>(NarrowU32(x2));
+        tok.index_buffer = x3;
+        tok.indirect = x4;
+        runtime.CommandBufferPushToken(x0, tok, memory);
+        break;
+    }
+    case ProcId::CommandBufferSetRasterizerDiscard: {
+        runtime.CommandBufferPushToken(x0, CmdSetRasterizerDiscard{NarrowBool(x1)}, memory);
+        break;
+    }
+    case ProcId::DeviceFinalizeCommandHandle: {
+        runtime.FinalizeCommandHandle(x1);
+        break;
+    }
+    case ProcId::CommandBufferClearBuffer: {
+        runtime.CommandBufferPushToken(x0, CmdClearBuffer{x1, x2, NarrowU32(x3)}, memory);
+        break;
+    }
+    case ProcId::CommandBufferClearTexture: {
+        // (cmdBuf, texture*, view*, region*, const float color[4], mask)
+        CmdClearTexture tok{};
+        tok.texture_id = runtime.ResolveTextureId(x1, memory).value_or(0);
+        if (x2 != 0) {
+            memory.Read(x2, tok.view);
+        }
+        if (x4 != 0) {
+            memory.ReadBytes(x4, tok.color.data(), sizeof(tok.color));
+        }
+        runtime.CommandBufferPushToken(x0, tok, memory);
+        break;
+    }
+    case ProcId::CommandBufferCopyTextureToBuffer: {
+        // (cmdBuf, srcTexture*, srcView*, srcRegion*, dstBufferAddr, flags)
+        CmdCopyTextureToBuffer tok{};
+        tok.src_texture_id = runtime.ResolveTextureId(x1, memory).value_or(0);
+        if (x2 != 0) {
+            memory.Read(x2, tok.src_view);
+        }
+        if (x3 != 0) {
+            memory.Read(x3, tok.region);
+        }
+        tok.dst_address = x4;
+        runtime.CommandBufferPushToken(x0, tok, memory);
+        break;
+    }
+    case ProcId::CommandBufferDispatchComputeIndirect: {
+        runtime.CommandBufferPushToken(x0, CmdDispatchCompute{1, 1, 1, x1}, memory);
+        break;
+    }
+    case ProcId::CommandBufferDrawMeshTasks:
+        // (cmdBuf, first, count)
+        runtime.CommandBufferPushToken(x0, CmdDrawMeshTasks{NarrowU32(x1), NarrowU32(x2)}, memory);
+        break;
+    case ProcId::CommandBufferDrawMeshTasksIndirect:
+        // (cmdBuf, buffer): u32 count, u32 first
+        runtime.CommandBufferPushToken(x0, CmdDrawMeshTasks{0, 0, x1}, memory);
+        break;
+    case ProcId::CommandBufferSetDepthBounds:
+        // (cmdBuf, enable, near, far); the whole range is the same as no test
+        if (NarrowU32(x1) != 0 && (regs.GetF32(0) > 0.0f || regs.GetF32(1) < 1.0f)) {
+            runtime.RecordUnsupportedCall("nvnCommandBufferSetDepthBounds");
+        }
+        break;
+    case ProcId::CommandBufferSetLineWidth:
+        if (regs.GetF32(0) != 1.0f) {
+            runtime.RecordUnsupportedCall("nvnCommandBufferSetLineWidth");
+        }
+        break;
+    case ProcId::CommandBufferDrawArraysInstanced: {
+        // (cmdBuf, mode, first, count, baseInstance, instanceCount)
+        runtime.CommandBufferPushToken(
+            x0,
+            CmdDrawArrays{static_cast<DrawPrimitive>(NarrowU32(x1)), NarrowS32(x2), NarrowS32(x3),
+                          NarrowS32(x4), NarrowS32(x5)},
+            memory);
+        break;
+    }
+    case ProcId::CommandBufferDrawElementsInstanced: {
+        // (cmdBuf, mode, type, count, indexBuffer, baseVertex, baseInstance, instanceCount)
+        runtime.CommandBufferPushToken(
+            x0,
+            CmdDrawElements{static_cast<DrawPrimitive>(NarrowU32(x1)),
+                            static_cast<IndexType>(NarrowU32(x2)), NarrowS32(x3), x4,
+                            NarrowS32(x5), NarrowS32(regs.GetX(6)), NarrowS32(regs.GetX(7))},
+            memory);
+        break;
+    }
+    case ProcId::CommandBufferReportCounter: {
+        // (cmdBuf, counter, bufferAddr). Counters 0 and 0x10 are timestamps (bottom and top of pipe).
+        const u32 counter = NarrowU32(x1);
+        runtime.CommandBufferPushToken(
+            x0, CmdWriteMemory{x2, 0, 0, true, counter == 0 || counter == 0x10}, memory);
+        break;
+    }
+    case ProcId::CommandBufferReportValue: {
+        // (cmdBuf, value, bufferAddr)
+        runtime.CommandBufferPushToken(x0, CmdWriteMemory{x2, 0, NarrowU32(x1), false}, memory);
+        break;
+    }
+    case ProcId::CommandBufferSignalEvent: {
+        // (cmdBuf, event*, signalMode, signalLocation, flags, value)
+        if (const u64 vaddr = runtime.EventGetStorage(x1, memory)) {
+            runtime.CommandBufferPushToken(x0, CmdWriteMemory{0, vaddr, NarrowU32(x5), false},
+                                           memory);
+        }
+        break;
+    }
+    case ProcId::CommandBufferSetBlendColor: {
+        CmdSetBlendColor tok{};
+        if (x1 != 0 && memory.ReadBytes(x1, tok.color.data(), sizeof(tok.color))) {
+            runtime.CommandBufferPushToken(x0, tok, memory);
+        }
+        break;
+    }
+    case ProcId::CommandBufferSetDepthRange: {
+        runtime.CommandBufferPushToken(x0, CmdSetDepthRange{regs.GetF32(0), regs.GetF32(1)},
+                                       memory);
+        break;
+    }
+    case ProcId::CommandBufferSetDepthRanges: {
+        // (cmdBuf, first, count, const float* ranges); one viewport is replayed
+        CmdSetDepthRange tok{};
+        if (x1 == 0 && x3 != 0 && memory.Read(x3, tok)) {
+            runtime.CommandBufferPushToken(x0, tok, memory);
+        }
+        break;
+    }
+    case ProcId::CommandBufferSetPrimitiveRestart: {
+        runtime.CommandBufferPushToken(x0, CmdSetPrimitiveRestart{NarrowBool(x1)}, memory);
+        break;
+    }
+    case ProcId::CommandBufferSetRenderEnable: {
+        runtime.CommandBufferPushToken(x0, CmdSetRenderEnable{NarrowBool(x1)}, memory);
+        break;
+    }
+    case ProcId::CommandBufferSetRenderEnableConditional: {
+        // (cmdBuf, mode, bufferAddr), mode 0 = if equal, 1 = if not equal
+        runtime.CommandBufferPushToken(x0, CmdSetRenderEnableConditional{x2, NarrowU32(x1) == 0},
+                                       memory);
+        break;
+    }
+    // Hints, caches and Tegra-only features that cannot change what a correct frame looks like, and
+    // GPU waits that replaying in submission order already satisfies.
+    case ProcId::CommandBufferResetCounter:
+    case ProcId::CommandBufferWaitEvent:
+    case ProcId::CommandBufferSetCommandMemoryCallbackEnabled:
+    case ProcId::CommandBufferSetRecordingMode:
+    case ProcId::CommandBufferSetTiledCacheAction:
+    case ProcId::CommandBufferSetTiledCacheTileSize:
+    case ProcId::CommandBufferSetComputeOverlapMode:
+    case ProcId::CommandBufferSetComputeWorkloadPriority:
+    case ProcId::CommandBufferSetShaderScratchMemory:
+    case ProcId::CommandBufferSetStencilCullCriteria:
+    case ProcId::CommandBufferSetColorReductionEnable:
+    case ProcId::CommandBufferSetColorReductionThresholds:
+    case ProcId::CommandBufferBindShadingRateImage:
+    case ProcId::CommandBufferShadingRateImagePalette:
+    case ProcId::CommandBufferSetShadingRatePaletteMode:
+    case ProcId::DeviceInstallDebugCallback:
+    case ProcId::TextureInvalidateTexels: {
+        break;
+    }
     case ProcId::CommandBufferSetRenderTargets: {
         // (cmdBuf, numColors, colors**, colorViews**, depthStencil*, depthStencilView*)
         CmdSetRenderTargets tok{};
@@ -1439,10 +1966,17 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
                     tok.color_texture_ids[i] = *tid;
                 }
             }
+            u64 view_ptr = 0;
+            if (x3 != 0 && memory.Read(x3 + i * sizeof(u64), view_ptr) && view_ptr != 0) {
+                memory.Read(view_ptr, tok.color_views[i]);
+            }
         }
         if (x4 != 0) {
             if (auto did = runtime.ResolveTextureId(x4, memory)) {
                 tok.depth_texture_id = *did;
+            }
+            if (x5 != 0) {
+                memory.Read(x5, tok.depth_view);
             }
         }
         runtime.CommandBufferPushToken(x0, tok, memory);
@@ -1534,6 +2068,7 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         runtime.CommandBufferPushToken(x0, tok, memory);
         break;
     }
+    case ProcId::CommandBufferBindStorageBuffers:
     case ProcId::CommandBufferBindUniformBuffers: {
         // (cmdBuf, stage, first, count, const NVNbufferRange* buffers)
         const auto stage = static_cast<ShaderStage>(NarrowU32(x1));
@@ -1544,10 +2079,12 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
             for (u32 i = 0; i < n; ++i) {
                 BufferRangePod r{};
                 if (memory.Read(x4 + static_cast<u64>(i) * sizeof(BufferRangePod), r)) {
-                    runtime.CommandBufferPushToken(
-                        x0,
-                        CmdBindUniformBuffer{stage, static_cast<u32>(first) + i, r.address, r.size},
-                        memory);
+                    const u32 index = static_cast<u32>(first) + i;
+                    CommandToken tok = CmdBindUniformBuffer{stage, index, r.address, r.size};
+                    if (id == ProcId::CommandBufferBindStorageBuffers) {
+                        tok = CmdBindStorageBuffer{stage, index, r.address, r.size};
+                    }
+                    runtime.CommandBufferPushToken(x0, std::move(tok), memory);
                 }
             }
         }
@@ -1689,6 +2226,9 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         if (auto tid = runtime.ResolveTextureId(x2, memory)) {
             tok.dst_texture_id = *tid;
         }
+        if (x3 != 0) {
+            memory.Read(x3, tok.dst_view);
+        }
         if (x4 != 0) {
             memory.Read(x4, tok.region);
         }
@@ -1711,12 +2251,14 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
             tok.dst_texture_id = *did;
         }
         TextureViewPod sv{};
-        if (x2 != 0 && memory.Read(x2, sv) && (sv.flags & 1U) != 0) {
-            tok.src_mip = sv.min_level;
+        if (x2 != 0 && memory.Read(x2, sv)) {
+            tok.src_mip = (sv.flags & ViewHasLevels) != 0 ? u32{sv.min_level} : 0U;
+            tok.src_layer = (sv.flags & ViewHasLayers) != 0 ? u32{sv.min_layer} : 0U;
         }
         TextureViewPod dv{};
-        if (x5 != 0 && memory.Read(x5, dv) && (dv.flags & 1U) != 0) {
-            tok.dst_mip = dv.min_level;
+        if (x5 != 0 && memory.Read(x5, dv)) {
+            tok.dst_mip = (dv.flags & ViewHasLevels) != 0 ? u32{dv.min_level} : 0U;
+            tok.dst_layer = (dv.flags & ViewHasLayers) != 0 ? u32{dv.min_layer} : 0U;
         }
         if (x3 != 0) {
             memory.Read(x3, tok.src_region);
@@ -1738,6 +2280,19 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
     case ProcId::CommandBufferDispatchCompute: {
         CmdDispatchCompute tok{NarrowU32(x1), NarrowU32(x2), NarrowU32(x3)};
         runtime.CommandBufferPushToken(x0, tok, memory);
+        break;
+    }
+    case ProcId::CommandBufferPushComputeConstants: {
+        // (cmdBuf, index, offset, size, data); only index 0 has been seen.
+        if (NarrowU32(x1) != 0 || x2 > kMaxPushConstantBytes ||
+            NarrowU32(x3) > kMaxPushConstantBytes - x2) {
+            runtime.RecordUnsupportedCall("nvnCommandBufferPushComputeConstants(args)");
+            break;
+        }
+        CmdPushComputeConstants tok{NarrowU32(x2), std::vector<u8>(NarrowU32(x3))};
+        if (memory.ReadBytes(x4, tok.data.data(), tok.data.size())) {
+            runtime.CommandBufferPushToken(x0, std::move(tok), memory);
+        }
         break;
     }
     case ProcId::DeviceRegisterFastClearColor: {
@@ -1946,6 +2501,7 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
         regs.SetX(0, runtime.CommandBufferGetControlMemoryUsed(x0, memory));
         break;
     }
+    case ProcId::CommandBufferBindTexturesDeferred:
     case ProcId::CommandBufferBindTextures: {
         // (cmdBuf, stage, first, count, const NVNtextureHandle* textures)
         const auto stage = static_cast<ShaderStage>(NarrowU32(x1));
@@ -1956,7 +2512,10 @@ bool GuestAbiDispatcher::DispatchProc(ProcId id, GuestRegisters& regs, GuestMemo
             for (s32 i = 0; i < count; ++i) {
                 u64 h = 0;
                 if (memory.Read(handles_ptr + static_cast<u64>(i) * sizeof(u64), h)) {
-                    CmdBindTexture tok{stage, first + static_cast<u32>(i), 0, 0, h, true};
+                    CmdBindTexture tok{.stage = stage,
+                                       .index = first + static_cast<u32>(i),
+                                       .use_packed_handle = true,
+                                       .packed_handle = h};
                     runtime.CommandBufferPushToken(x0, tok, memory);
                 }
             }

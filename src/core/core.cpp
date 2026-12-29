@@ -438,6 +438,7 @@ struct System::Impl {
                 direct_nvn_session->Runtime().SetPresentCallback(
                     [vk_renderer](VkImage img, VkImageView view, VkFormat fmt, u32 w, u32 h) {
                         vk_renderer->PresentDirectNvnImage(img, view, fmt, w, h);
+                        g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
                     });
                 LOG_INFO(Core, "DirectNVN: opt-in HLE session initialized (LLE fallback retained)");
             }

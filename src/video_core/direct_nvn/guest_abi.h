@@ -25,6 +25,10 @@ public:
 
     virtual bool ReadBytes(u64 vaddr, void* dst, std::size_t size) const = 0;
     virtual bool WriteBytes(u64 vaddr, const void* src, std::size_t size) = 0;
+    /// The bytes in place, or null when they are not in one piece in host memory.
+    virtual const u8* TryGetSpan(u64 vaddr, std::size_t size) const {
+        return nullptr;
+    }
 
     template <typename T>
     bool Read(u64 vaddr, T& out) const {
@@ -118,7 +122,11 @@ class GuestAbiDispatcher {
 public:
     explicit GuestAbiDispatcher(TrampolineTable& table);
 
-    void EnableCallTrace(bool enable) noexcept { m_call_trace = enable; }
+    /// Traces every NVN call once the game has presented `after_presents` frames.
+    void EnableCallTrace(bool enable, u64 after_presents = 0) noexcept {
+        m_call_trace = enable;
+        m_trace_after_presents = after_presents;
+    }
     bool CallTraceEnabled() const noexcept { return m_call_trace; }
 
     /// Handles a trap at `pc` inside the trampoline table.
@@ -133,6 +141,7 @@ public:
 private:
     TrampolineTable& m_table;
     bool m_call_trace = false;
+    u64 m_trace_after_presents = 0;
 };
 
 } // namespace VideoCore::DirectNvn

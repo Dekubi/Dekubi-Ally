@@ -36,6 +36,7 @@ public:
     explicit CoreMemoryGuestView(Core::Memory::Memory& memory);
 
     bool ReadBytes(u64 vaddr, void* dst, std::size_t size) const override;
+    const u8* TryGetSpan(u64 vaddr, std::size_t size) const override;
     bool WriteBytes(u64 vaddr, const void* src, std::size_t size) override;
 
 private:
@@ -76,6 +77,9 @@ public:
     DirectNvnRuntime& Runtime() noexcept { return m_runtime; }
 
 private:
+    bool DispatchTrapLocked(u64 pc, bool is_bootstrap, GuestRegisters& regs,
+                            CoreMemoryGuestView& view);
+
     std::mutex m_trap_mutex;
     u64 m_bootstrap_vaddr = 0;
     u64 m_bootstrap_internal_vaddr = 0;

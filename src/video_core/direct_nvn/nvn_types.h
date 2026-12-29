@@ -100,12 +100,41 @@ enum class Format : u32 {
     R32UI = 11,
     R32I = 12,
     RG8 = 13,
+    RG8SN = 14,
+    RG8UI = 15,
+    RG8I = 16,
     RG16F = 17,
+    RG16 = 18,
+    RG16SN = 19,
+    RG16UI = 20,
+    RG16I = 21,
     RG32F = 22,
+    RG32UI = 23,
+    RG32I = 24,
+    RGB8 = 25,
+    RGB8SN = 26,
+    RGB8UI = 27,
+    RGB8I = 28,
+    RGB16F = 29,
+    RGB16 = 30,
+    RGB16SN = 31,
+    RGB16UI = 32,
+    RGB16I = 33,
     RGB32F = 34,
+    RGB32UI = 35,
+    RGB32I = 36,
     RGBA8 = 37,
+    RGBA8SN = 38,
+    RGBA8UI = 39,
+    RGBA8I = 40,
     RGBA16F = 41,
+    RGBA16 = 42,
+    RGBA16SN = 43,
+    RGBA16UI = 44,
+    RGBA16I = 45,
     RGBA32F = 46,
+    RGBA32UI = 47,
+    RGBA32I = 48,
     Depth16 = 50,
     Depth24 = 51,
     Depth32F = 52,
@@ -131,8 +160,9 @@ enum class Format : u32 {
     RGTC2_SNORM = 76,
     BPTC_UNORM = 77,
     BPTC_SRGB = 78,
-    BPTC_UFLOAT = 79,
-    BPTC_SFLOAT = 80,
+    BPTC_SFLOAT = 79,
+    BPTC_UFLOAT = 80,
+    RGB10A2SN = 105,
     BGRA8 = 108,
     BGRA8_SRGB = 109,
 };
@@ -144,6 +174,8 @@ enum class ShaderStage : u32 {
     TessControl = 3,
     TessEvaluation = 4,
     Compute = 5,
+    Task = 6,
+    Mesh = 7,
 };
 
 enum class ShaderStageBits : u32 {
@@ -194,6 +226,11 @@ enum class BlendFunc : u32 {
     OneMinusDstAlpha = 8,
     DstColor = 9,
     OneMinusDstColor = 10,
+    SrcAlphaSaturate = 11,
+    ConstantColor = 0x61,
+    OneMinusConstantColor = 0x62,
+    ConstantAlpha = 0x63,
+    OneMinusConstantAlpha = 0x64,
 };
 
 enum class BlendEquation : u32 {
@@ -209,6 +246,16 @@ enum class Face : u32 {
     Front = 1,
     Back = 2,
     FrontAndBack = 3,
+};
+
+enum class WindowOriginMode : u32 {
+    LowerLeft = 0,
+    UpperLeft = 1,
+};
+
+enum class DepthMode : u32 {
+    NearIsNegativeW = 0,
+    NearIsZero = 1,
 };
 
 enum class FrontFace : u32 {
@@ -233,9 +280,12 @@ enum class MagFilter : u32 {
 enum class WrapMode : u32 {
     Clamp = 0,
     Repeat = 1,
-    MirroredRepeat = 2,
-    ClampToEdge = 3,
-    ClampToBorder = 4,
+    MirrorClamp = 2,
+    MirrorClampToEdge = 3,
+    MirrorClampToBorder = 4,
+    ClampToBorder = 5,
+    MirroredRepeat = 6,
+    ClampToEdge = 7,
 };
 
 enum class SyncCondition : u32 {
@@ -253,6 +303,16 @@ enum class SyncWaitResult : u32 {
 enum class WindowAcquireTextureResult : u32 {
     Success = 0,
     NativeError = 1,
+};
+
+/// Bits of TextureViewPod::flags: which fields the guest set.
+enum TextureViewFlags : u32 {
+    ViewHasLevels = 1U << 0,
+    ViewHasLayers = 1U << 1,
+    ViewHasTarget = 1U << 2,
+    ViewHasFormat = 1U << 3,
+    ViewHasSwizzle = 1U << 4,
+    ViewHasDepthStencilMode = 1U << 5,
 };
 
 /// Compact POD guest builder & state structs (stored in guest memory with explicit size bounds).
@@ -305,20 +365,31 @@ struct TextureBuilderPod {
     u32 depth_stencil_mode = 0;
     u32 stride = 0;
     std::array<u8, 4> swizzle{2, 3, 4, 5}; // R, G, B, A
+    u64 packaged_data_vaddr = 0;
+    // From a packaged texture's layout record: its texels are already tiled in pool memory.
+    u32 packaged_size = 0; // 0 = not packaged
+    u32 packaged_block_height_log2 = 0;
+
+    bool operator==(const TextureBuilderPod&) const = default;
 };
 static_assert(sizeof(TextureBuilderPod) <= 128);
 
+/// Switch 2 games keep other locals 16 bytes after a view, so it must not be larger than that.
 struct TextureViewPod {
-    u32 flags = 0;
-    u32 format = 0;
-    u32 target = 0;
-    u32 min_level = 0;
-    u32 num_levels = 0;
-    u32 min_layer = 0;
-    u32 num_layers = 0;
-    u32 swizzle = 0;
+    u8 flags = 0;
+    u8 target = 0;
+    u16 format = 0;
+    u8 min_level = 0;
+    u8 num_levels = 0;
+    u16 min_layer = 0;
+    u16 num_layers = 0;
+    std::array<u8, 4> swizzle{2, 3, 4, 5}; // R, G, B, A
+    u8 depth_stencil_mode = 0;             // 0 = depth, 1 = stencil
+    u8 reserved = 0;
+
+    bool operator==(const TextureViewPod&) const = default;
 };
-static_assert(sizeof(TextureViewPod) <= 40);
+static_assert(sizeof(TextureViewPod) == 16);
 
 struct SamplerBuilderPod {
     u64 device_vaddr = 0;
@@ -374,6 +445,7 @@ static_assert(sizeof(ShaderDataGuest) == 16);
 
 constexpr u32 kDirectSpirvMagic = 0x56505344U;      // "DSPV" (Direct SPIR-V test payload)
 constexpr u32 kNvnGlslcControlMagic = 0x98761234U; // Real Switch NVN GLSLC UCodeControl magic
+constexpr std::size_t kNvnGlslcControlSize = 0xE0; // a stage's control section on Switch 2
 constexpr u32 kNvnGlslcDataMagic = 0x12345678U;    // Real Switch NVN GLSLC UCodeData magic
 
 struct DirectSpirvShaderHeader {
@@ -738,6 +810,104 @@ enum class ProcId : u32 {
     CommandBufferBindSeparateSamplers,
     CommandBufferSetViewports,
     CommandBufferSetScissors,
+
+    SamplerBuilderSetLodClamp,
+    SamplerBuilderSetReductionFilter,
+
+    // Switch 2 OoT
+    DeviceFinalizeCommandHandle,
+    CommandBufferBindImages,
+    CommandBufferBindStorageBuffers,
+    CommandBufferDrawElementsIndirect,
+    CommandBufferSetRasterizerDiscard,
+    TextureGetStride,
+    CommandBufferBindCoverageModulationTable,
+    TextureViewSetDepthStencilMode,
+    TextureViewGetDepthStencilMode,
+    TextureViewGetFormat,
+    TextureViewGetSwizzle,
+    TextureGetDepthStencilMode,
+    DeviceGetImageHandle,
+    DeviceGetTexelFetchHandle,
+    DeviceGetTimestampInNanoseconds,
+    DeviceInstallDebugCallback,
+    MemoryPoolBuilderGetFlags,
+    MemoryPoolBuilderGetSize,
+    BufferInvalidateMappedRange,
+    TextureBuilderGetFlags,
+    TextureBuilderGetWidth,
+    TextureBuilderGetHeight,
+    TextureBuilderSetPackagedTextureData,
+    TextureGetWidth,
+    TextureGetHeight,
+    TextureGetDepth,
+    TextureGetSwizzle,
+    TextureGetTextureAddress,
+    TextureInvalidateTexels,
+    TextureViewSetFormat,
+    TextureViewSetSwizzle,
+    TextureViewGetLevels,
+    TextureViewGetLayers,
+    TextureViewGetTarget,
+    TexturePoolRegisterImage,
+    TexturePoolGetMemoryPool,
+    TexturePoolGetMemoryOffset,
+    TexturePoolGetSize,
+    EventFinalize,
+    EventGetValue,
+    EventSignal,
+    VertexStreamStateSetDivisor,
+    PolygonStateGetPolygonOffsetEnables,
+    WindowSetNumActiveTextures,
+    WindowSetPresentInterval,
+    CommandBufferCallCommands,
+    CommandBufferBindImage,
+    CommandBufferBindTexturesDeferred,
+    CommandBufferClearBuffer,
+    CommandBufferClearTexture,
+    CommandBufferCopyTextureToBuffer,
+    CommandBufferDispatchComputeIndirect,
+    CommandBufferDrawArraysInstanced,
+    CommandBufferDrawElementsInstanced,
+    CommandBufferReportCounter,
+    CommandBufferReportValue,
+    CommandBufferResetCounter,
+    CommandBufferSetBlendColor,
+    CommandBufferSetDepthRange,
+    CommandBufferSetDepthRanges,
+    CommandBufferSetPrimitiveRestart,
+    CommandBufferSetRenderEnable,
+    CommandBufferSetRenderEnableConditional,
+    CommandBufferSignalEvent,
+    CommandBufferWaitEvent,
+    CommandBufferSetCommandMemoryCallbackEnabled,
+    CommandBufferSetRecordingMode,
+    CommandBufferSetTiledCacheAction,
+    CommandBufferSetTiledCacheTileSize,
+    CommandBufferSetComputeOverlapMode,
+    CommandBufferSetComputeWorkloadPriority,
+    CommandBufferSetShaderScratchMemory,
+    CommandBufferSetStencilCullCriteria,
+    CommandBufferSetColorReductionEnable,
+    CommandBufferSetColorReductionThresholds,
+    CommandBufferBindShadingRateImage,
+    CommandBufferShadingRateImagePalette,
+    CommandBufferSetShadingRatePaletteMode,
+    CommandBufferDrawMeshTasks,
+    CommandBufferDrawMeshTasksIndirect,
+    CommandBufferPushComputeConstants,
+    CommandBufferPushComputeConstantsDeferred,
+    CommandBufferPushGraphicsConstants,
+    CommandBufferSetGeometryProcessingMode,
+    CommandBufferSetDepthBounds,
+    CommandBufferSetLineWidth,
+    CommandBufferSetSampleMask,
+    CommandBufferSetConservativeRasterMode,
+    CommandBufferSetCopyRowStride,
+    CommandBufferSetCopyImageStride,
+    TextureBuilderGetSparseTileLayout,
+    TextureReadTexels,
+    ProgramSetShadersExt,
 
     Count,
 };

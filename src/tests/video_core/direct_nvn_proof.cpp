@@ -16,7 +16,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/alignment.h"
 #include "common/common_types.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/frontend/emu_window.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "tests/video_core/direct_nvn_proof_shaders.h"
@@ -156,7 +159,8 @@ public:
 
     /// Executes a real ARM64 BLR call to `func_vaddr` inside Dynarmic::A64::Jit!
     u64 CallArm64(u64 func_vaddr, u64 x0 = 0, u64 x1 = 0, u64 x2 = 0, u64 x3 = 0, u64 x4 = 0,
-                  u64 x5 = 0, std::optional<f32> s0 = std::nullopt) {
+                  u64 x5 = 0, std::optional<f32> s0 = std::nullopt,
+                  std::optional<f32> s1 = std::nullopt) {
         // Tiny ARM64 caller sequence at kCodeBase:
         //   BLR x16
         //   SVC #1 (halt)
@@ -181,6 +185,11 @@ public:
             u32 bits = 0;
             std::memcpy(&bits, &(*s0), sizeof(bits));
             m_jit->SetVector(0, {bits, 0});
+        }
+        if (s1.has_value()) {
+            u32 bits = 0;
+            std::memcpy(&bits, &(*s1), sizeof(bits));
+            m_jit->SetVector(1, {bits, 0});
         }
         m_jit->Run();
         return m_jit->GetRegister(0);
@@ -274,7 +283,743 @@ struct UboData {
 };
 static_assert(sizeof(UboData) == 32);
 
+/// An initialized device and queue, with NVN procs called by name through the guest ABI.
+struct GuestSession {
+    static constexpr u64 kName = 0x2000'0000ULL;
+    static constexpr u64 kDevice = 0x2100'0100ULL;
+    static constexpr u64 kQueue = 0x2100'0300ULL;
+    static constexpr u64 kPool = 0x2100'0600ULL;
+    static constexpr u64 kHandles = 0x2400'0600ULL;
+    static constexpr u64 kPoolStorage = 0x3000'0000ULL;
+    static constexpr u64 kPoolSize = 4096;
+
+    SyntheticGuestMemory mem;
+    DirectNvnRuntime runtime;
+    SyntheticGuestRunner guest;
+    u64 get_proc = 0;
+
+    explicit GuestSession(HeadlessVulkanFixture& vk)
+        : runtime{*vk.device, *vk.allocator}, guest{mem, runtime} {
+        mem.WriteCString(kName, "nvnDeviceGetProcAddress");
+        get_proc = guest.CallArm64(guest.BootstrapAddr(), kName);
+        REQUIRE(get_proc != 0);
+        Call("nvnDeviceBuilderSetDefaults", 0x2100'0000ULL);
+        REQUIRE(Call("nvnDeviceInitialize", kDevice, 0x2100'0000ULL) == NVN_TRUE);
+        Call("nvnQueueBuilderSetDefaults", 0x2100'0200ULL);
+        Call("nvnQueueBuilderSetDevice", 0x2100'0200ULL, kDevice);
+        REQUIRE(Call("nvnQueueInitialize", kQueue, 0x2100'0200ULL) == NVN_TRUE);
+    }
+
+    u64 Call(std::string_view name, u64 x0 = 0, u64 x1 = 0, u64 x2 = 0, u64 x3 = 0, u64 x4 = 0,
+             u64 x5 = 0, std::optional<f32> s0 = std::nullopt,
+             std::optional<f32> s1 = std::nullopt) {
+        mem.WriteCString(kName, name);
+        const u64 fn = guest.CallArm64(get_proc, 0, kName);
+        REQUIRE(fn != 0);
+        return guest.CallArm64(fn, x0, x1, x2, x3, x4, x5, s0, s1);
+    }
+
+    /// Returns the pool's GPU address.
+    u64 InitPool() {
+        constexpr u64 kBuilder = 0x2100'0500ULL;
+        Call("nvnMemoryPoolBuilderSetDefaults", kBuilder);
+        Call("nvnMemoryPoolBuilderSetDevice", kBuilder, kDevice);
+        Call("nvnMemoryPoolBuilderSetStorage", kBuilder, kPoolStorage, kPoolSize);
+        Call("nvnMemoryPoolBuilderSetFlags", kBuilder,
+             static_cast<u32>(MemoryPoolFlags::CpuCached) |
+                 static_cast<u32>(MemoryPoolFlags::GpuCached));
+        REQUIRE(Call("nvnMemoryPoolInitialize", kPool, kBuilder) == NVN_TRUE);
+        return Call("nvnMemoryPoolGetBufferAddress", kPool);
+    }
+
+    void InitTexture2D(u64 texture, Format format, u32 width, u32 height) {
+        constexpr u64 kBuilder = 0x2100'0D00ULL;
+        Call("nvnTextureBuilderSetDefaults", kBuilder);
+        Call("nvnTextureBuilderSetDevice", kBuilder, kDevice);
+        Call("nvnTextureBuilderSetFormat", kBuilder, static_cast<u32>(format));
+        Call("nvnTextureBuilderSetSize2D", kBuilder, width, height);
+        REQUIRE(Call("nvnTextureInitialize", texture, kBuilder) == NVN_TRUE);
+    }
+
+    void BeginCommands(u64 cmd) {
+        REQUIRE(Call("nvnCommandBufferInitialize", cmd, kDevice) == NVN_TRUE);
+        Call("nvnCommandBufferBeginRecording", cmd);
+    }
+
+    u64 EndCommands(u64 cmd) {
+        const u64 handle = Call("nvnCommandBufferEndRecording", cmd);
+        REQUIRE(handle != 0);
+        return handle;
+    }
+
+    void Submit(u64 handle) {
+        REQUIRE(mem.Write(kHandles, handle));
+        Call("nvnQueueSubmitCommands", kQueue, 1, kHandles);
+        Call("nvnQueueFinish", kQueue);
+    }
+};
+
 } // namespace
+
+TEST_CASE("Direct NVN mesh sizes from the control section", "[direct_nvn][layout]") {
+    // Control words of OoT shaders and the registers the console driver sets for them.
+    const auto registers = [](u32 threads_payload, u32 topology, u32 limits) {
+        std::array<u8, 0x64> control{};
+        std::memcpy(control.data() + 0x58, &threads_payload, 4);
+        std::memcpy(control.data() + 0x5C, &topology, 4);
+        std::memcpy(control.data() + 0x60, &limits, 4);
+        return MeshRegistersFromControl(control);
+    };
+    REQUIRE(registers(0x1000020, 0x3010000, 0x7E0040) ==
+            std::array<u32, 3>{0xFC404, 0x2000000, 0x802020});
+    REQUIRE(registers(0xC800020, 0x3010000, 0x600060) ==
+            std::array<u32, 3>{0xC0604, 0x2000000, 0x6419020});
+    REQUIRE_FALSE(registers(0, 0x3000000, 0x7E0040));
+    REQUIRE_FALSE(registers(0x20, 0x4000000, 0x7E0040));
+    REQUIRE_FALSE(registers(0x20, 0x3000000, 0x7E0101));
+}
+
+TEST_CASE("Direct NVN sends only what the CPU changed in a cached pool", "[direct_nvn][layout]") {
+    std::array<u8, 600> now{};
+    std::array<u8, 600> last{};
+    std::array<u8, 600> gpu{};
+    gpu.fill(7); // results the CPU has not seen
+    now[3] = 1;
+    now[599] = 2;
+    CopyChangedBytes(now, last, gpu);
+    REQUIRE(last == now);
+    REQUIRE(gpu[3] == 1);
+    REQUIRE(gpu[599] == 2);
+    REQUIRE(std::ranges::count(gpu, u8{7}) == 598);
+}
+
+TEST_CASE("Direct NVN reflects a storage buffer behind a pointer", "[direct_nvn][layout]") {
+    Shader::Info info{};
+    info.storage_buffers_descriptors.push_back(
+        {.cbuf_index = 0, .cbuf_offset = 0x770, .count = 1, .is_written = false, .indirect_offset = 0x10});
+    info.storage_buffers_descriptors.push_back(
+        {.cbuf_index = 0, .cbuf_offset = 0x770, .count = 1, .is_written = false});
+    std::vector<ReflectedBinding> bindings;
+    CollectReflectedBindings(info, ShaderStage::Mesh, 0, true, true, {}, bindings);
+    REQUIRE(bindings.size() == 2);
+    REQUIRE(bindings[0].nvn_slot == 0);
+    REQUIRE(bindings[0].indirect_offset == 0x10);
+    REQUIRE(bindings[1].nvn_slot == 0);
+    REQUIRE(bindings[1].indirect_offset == ~0U);
+}
+
+TEST_CASE("Direct NVN compute constants layout and driver storage records", "[direct_nvn][layout]") {
+    std::array<u8, 0xC0> control{};
+    const auto layout = [&control](u8 push, u8 ubo, u8 ssbo, u8 tex, u8 img, u32 size) {
+        control[0xA9] = push;
+        control[0xB1] = ubo;
+        control[0xB2] = ssbo;
+        control[0xB3] = tex;
+        control[0xB6] = img;
+        control[0xBA] = static_cast<u8>(size);
+        control[0xBB] = static_cast<u8>(size >> 8);
+        return ComputeConstantsLayout::FromControl(control);
+    };
+
+    const auto first = layout(0x12, 0, 3, 1, 2, 0xA8);
+    REQUIRE(first.UniformOffset() == 0x60);
+    REQUIRE(first.StorageOffset() == 0x60);
+    REQUIRE(first.TextureOffset() == 0x90);
+    REQUIRE(first.ImageOffset() == 0x98);
+    REQUIRE(first.IsConsistent());
+
+    const auto large = layout(0x1D, 11, 9, 7, 2, 0x218);
+    REQUIRE(large.UniformOffset() == 0x90);
+    REQUIRE(large.StorageOffset() == 0x140);
+    REQUIRE(large.TextureOffset() == 0x1D0);
+    REQUIRE(large.ImageOffset() == 0x208);
+    REQUIRE(large.IsConsistent());
+
+    const auto buffers = layout(0, 12, 9, 0, 0, 0x160);
+    REQUIRE(buffers.UniformOffset() == 0x10);
+    REQUIRE(buffers.StorageOffset() == 0xD0);
+    REQUIRE(buffers.TextureOffset() == 0x160);
+    REQUIRE(buffers.IsConsistent());
+    REQUIRE_FALSE(layout(0, 12, 9, 0, 0, 0x168).IsConsistent());
+
+    REQUIRE(DriverStorageOffset(ShaderStage::Vertex) == 0x110);
+    REQUIRE(DriverStorageOffset(ShaderStage::TessControl) == 0x210);
+    REQUIRE(DriverStorageOffset(ShaderStage::TessEvaluation) == 0x310);
+    REQUIRE(DriverStorageOffset(ShaderStage::Geometry) == 0x410);
+    REQUIRE(DriverStorageOffset(ShaderStage::Fragment) == 0x510);
+    REQUIRE(DriverStorageOffset(ShaderStage::Task) == 0x670);
+    REQUIRE(DriverStorageOffset(ShaderStage::Mesh) == 0x770);
+    REQUIRE(kDriverBaseVertexOffset == 0x640);
+}
+
+TEST_CASE("Direct NVN storage pointer slots", "[direct_nvn][layout]") {
+    const ComputeConstantsLayout compute{0x1D, 11, 9, 7, 2, 0x218}; // records at 0x90..0x1D0
+    const auto slot = [&compute](ShaderStage stage, u32 index, u32 offset) {
+        return IsStoragePointerSlot(stage, compute, index, offset);
+    };
+
+    REQUIRE(slot(ShaderStage::Compute, 0, 0x90));
+    REQUIRE(slot(ShaderStage::Compute, 0, 0x1C0));
+    REQUIRE_FALSE(slot(ShaderStage::Compute, 0, 0x80));
+    REQUIRE_FALSE(slot(ShaderStage::Compute, 0, 0x98));
+    REQUIRE_FALSE(slot(ShaderStage::Compute, 0, 0x1D0));
+
+    REQUIRE(slot(ShaderStage::Fragment, 0, 0x510));
+    REQUIRE(slot(ShaderStage::Fragment, 0, 0x600));
+    REQUIRE_FALSE(slot(ShaderStage::Fragment, 0, 0x500));
+    REQUIRE_FALSE(slot(ShaderStage::Fragment, 0, 0x518));
+    REQUIRE_FALSE(slot(ShaderStage::Fragment, 0, 0x610));
+
+    REQUIRE_FALSE(slot(ShaderStage::Compute, 1, 0x90));
+    REQUIRE_FALSE(slot(ShaderStage::Compute, 2, 0x90));
+    REQUIRE(slot(ShaderStage::Compute, 3, 0x8));
+}
+
+TEST_CASE("Direct NVN device info differs between Switch and Switch 2", "[direct_nvn][abi]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN device info test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+
+    const bool was_switch2 = Settings::CurrentProgramIsSwitch2();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(was_switch2);
+    };
+    const auto info = [&s](u32 pname) {
+        constexpr u64 kOut = 0x2200'0000ULL;
+        s32 value = -1;
+        s.Call("nvnDeviceGetInteger", 0, pname, kOut);
+        REQUIRE(s.mem.Read(kOut, value));
+        return value;
+    };
+
+    Settings::SetCurrentProgramIsSwitch2(true);
+    REQUIRE(info(0) == 231);
+    REQUIRE(info(1) == 40);
+    REQUIRE(info(49) == 0);
+    REQUIRE(info(90) == 0);
+
+    Settings::SetCurrentProgramIsSwitch2(false);
+    REQUIRE(info(0) == 55);
+    REQUIRE(info(1) == 100);
+    REQUIRE(info(49) == 256); // unknown pname fallback
+    REQUIRE(info(90) == 256);
+}
+
+TEST_CASE("Direct NVN depth bounds, line width, linear stride and ASTC storage size",
+          "[direct_nvn][abi]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN state/texture query test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+
+    const auto unsupported = [&s] { return s.runtime.Stats().unsupported_calls; };
+    const auto depth_bounds = [&s](u32 enable, f32 near_z, f32 far_z) {
+        s.Call("nvnCommandBufferSetDepthBounds", 0, enable, 0, 0, 0, 0, near_z, far_z);
+    };
+    depth_bounds(NVN_TRUE, 0.0f, 1.0f);
+    depth_bounds(NVN_FALSE, 0.25f, 0.75f);
+    s.Call("nvnCommandBufferSetLineWidth", 0, 0, 0, 0, 0, 0, 1.0f);
+    REQUIRE(unsupported() == 0);
+    depth_bounds(NVN_TRUE, 0.25f, 1.0f);
+    REQUIRE(unsupported() == 1);
+    depth_bounds(NVN_TRUE, 0.0f, 0.75f);
+    REQUIRE(unsupported() == 2);
+    s.Call("nvnCommandBufferSetLineWidth", 0, 0, 0, 0, 0, 0, 2.0f);
+    REQUIRE(unsupported() == 3);
+
+    constexpr u64 kBuilder = 0x2100'0D00ULL;
+    constexpr u64 kTexture = 0x2100'0E00ULL;
+    s.Call("nvnTextureBuilderSetDefaults", kBuilder);
+    s.Call("nvnTextureBuilderSetDevice", kBuilder, GuestSession::kDevice);
+    s.Call("nvnTextureBuilderSetSize2D", kBuilder, 16, 16);
+    s.Call("nvnTextureBuilderSetStride", kBuilder, 96);
+    TextureBuilderPod pod{};
+    REQUIRE(s.mem.Read(kBuilder, pod));
+    REQUIRE(s.runtime.TextureBuilderGetStorageSize(pod) == 1536);
+    REQUIRE(s.Call("nvnTextureInitialize", kTexture, kBuilder) == NVN_TRUE);
+    REQUIRE(s.Call("nvnTextureGetStride", kTexture) == 96);
+
+    constexpr std::array<std::pair<u32, u32>, 14> kBlocks{{{4, 4},
+                                                          {5, 4},
+                                                          {5, 5},
+                                                          {6, 5},
+                                                          {6, 6},
+                                                          {8, 5},
+                                                          {8, 6},
+                                                          {8, 8},
+                                                          {10, 5},
+                                                          {10, 6},
+                                                          {10, 8},
+                                                          {10, 10},
+                                                          {12, 10},
+                                                          {12, 12}}};
+    TextureBuilderPod astc{};
+    astc.width = 960; // a multiple of every block size
+    astc.height = 960;
+    for (u32 i = 0; i < kBlocks.size(); ++i) {
+        // Tiled: rows of 64-byte GOBs, blocks of 16 GOBs (128 block rows).
+        const u64 expected = Common::AlignUp(u64{960 / kBlocks[i].first} * 16, 64) *
+                             Common::AlignUp(u64{960 / kBlocks[i].second}, 128);
+        astc.format = 121 + i;
+        REQUIRE(s.runtime.TextureBuilderGetStorageSize(astc) == expected);
+        astc.format = 135 + i;
+        REQUIRE(s.runtime.TextureBuilderGetStorageSize(astc) == expected);
+    }
+}
+
+TEST_CASE("Direct NVN copies texels the CPU tiled into the pool", "[direct_nvn][tiling]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN tiling test: no headless Vulkan device available");
+        return;
+    }
+    const bool was_switch2 = Settings::CurrentProgramIsSwitch2();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(was_switch2);
+    };
+    Settings::SetCurrentProgramIsSwitch2(true);
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+
+    // Sizes OoT's files need: a terrain tile (16 GOBs high) and the sky volume (16 slices deep).
+    TextureBuilderPod pod{};
+    pod.format = static_cast<u32>(Format::R32F);
+    pod.width = pod.height = 260;
+    REQUIRE(s.runtime.TextureBuilderGetStorageSize(pod) == 0x66000);
+    pod.target = static_cast<u32>(TextureTarget::Target3D);
+    pod.format = static_cast<u32>(Format::RGBA16F);
+    pod.width = 256;
+    pod.height = 32;
+    pod.depth = 16;
+    REQUIRE(s.runtime.TextureBuilderGetStorageSize(pod) == 0x100000);
+
+    constexpr u64 kBuilder = 0x2100'0D00ULL;
+    constexpr u64 kTexture = 0x2100'0E00ULL;
+    constexpr u64 kRegion = 0x2400'0400ULL;
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    s.Call("nvnTextureBuilderSetDefaults", kBuilder);
+    s.Call("nvnTextureBuilderSetDevice", kBuilder, GuestSession::kDevice);
+    s.Call("nvnTextureBuilderSetFormat", kBuilder, static_cast<u32>(Format::RGBA8));
+    s.Call("nvnTextureBuilderSetSize2D", kBuilder, 16, 16);
+    s.Call("nvnTextureBuilderSetStorage", kBuilder, GuestSession::kPool, 0);
+    REQUIRE(s.Call("nvnTextureInitialize", kTexture, kBuilder) == NVN_TRUE);
+    // Loaded after the texture was made, as games do. Texel (4, 9) is in the second GOB.
+    s.mem.Write(GuestSession::kPoolStorage + 512 + 80, 0x11223344U);
+    s.mem.Write(kRegion, CopyRegion{4, 9, 0, 1, 1, 1});
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kTexture, 0, kRegion, pool_gpu + 0x800);
+    s.Submit(s.EndCommands(kCmd));
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x800, 4);
+    u32 texel = 0;
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x800, texel));
+    REQUIRE(texel == 0x11223344U);
+}
+
+TEST_CASE("Direct NVN software-decodes ASTC void-extent uploads", "[direct_nvn][astc]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN ASTC test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+
+    // LDR void extent: one UNORM16 RGBA color for the whole block.
+    const std::array<u8, 16> block{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                   0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};
+    REQUIRE(s.mem.WriteBytes(GuestSession::kPoolStorage, block.data(), block.size()));
+
+    constexpr u64 kRegion = 0x2400'0400ULL;
+    REQUIRE(s.mem.Write(kRegion, CopyRegion{0, 0, 0, 4, 4, 1}));
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    s.InitTexture2D(0x2100'0E00ULL, static_cast<Format>(121), 4, 4);
+    s.InitTexture2D(0x2100'0F00ULL, static_cast<Format>(135), 4, 4);
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferCopyBufferToTexture", kCmd, pool_gpu, 0x2100'0E00ULL, 0, kRegion);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, 0x2100'0E00ULL, 0, kRegion,
+           pool_gpu + 0x400);
+    s.Call("nvnCommandBufferCopyBufferToTexture", kCmd, pool_gpu, 0x2100'0F00ULL, 0, kRegion);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, 0x2100'0F00ULL, 0, kRegion,
+           pool_gpu + 0x500);
+    s.Submit(s.EndCommands(kCmd));
+    REQUIRE(s.runtime.Stats().direct_copies == 4);
+
+    for (const u64 offset : {0x400ULL, 0x500ULL}) {
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, offset, 64);
+        std::array<u32, 16> texels{};
+        REQUIRE(s.mem.ReadBytes(GuestSession::kPoolStorage + offset, texels.data(),
+                                sizeof(texels)));
+        for (const u32 texel : texels) {
+            REQUIRE(texel == 0xFFFF00FFU);
+        }
+    }
+}
+
+TEST_CASE("Direct NVN keeps empty render targets in place and renders to compressed blocks",
+          "[direct_nvn][targets]") {
+    // Values Switch 2 Ocarina of Time passes.
+    STATIC_REQUIRE(static_cast<u32>(WrapMode::ClampToBorder) == 5);
+    STATIC_REQUIRE(static_cast<u32>(WrapMode::MirroredRepeat) == 6);
+    STATIC_REQUIRE(static_cast<u32>(WrapMode::ClampToEdge) == 7);
+    STATIC_REQUIRE(static_cast<u32>(BlendFunc::ConstantColor) == 97);
+    STATIC_REQUIRE(static_cast<u32>(Format::BPTC_SFLOAT) == 79);
+    STATIC_REQUIRE(static_cast<u32>(Format::BPTC_UFLOAT) == 80);
+    STATIC_REQUIRE(static_cast<u32>(Format::RGB10A2SN) == 105);
+
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN render target test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+
+    constexpr u64 kFirst = 0x2100'0E00ULL;
+    constexpr u64 kThird = 0x2100'0F00ULL;
+    constexpr u64 kBlocks = 0x2100'1000ULL;
+    s.InitTexture2D(kFirst, Format::RGBA8, 4, 4);
+    s.InitTexture2D(kThird, Format::RGBA8, 4, 4);
+    s.InitTexture2D(kBlocks, Format::RGTC1_UNORM, 8, 8);
+
+    constexpr u64 kTargets = 0x2400'0480ULL;
+    constexpr u64 kBlockTargets = 0x2400'04A0ULL;
+    constexpr u64 kBlockViews = 0x2400'04A8ULL;
+    constexpr u64 kView = 0x2400'0500ULL;
+    s.mem.Write(kTargets, std::array<u64, 3>{kFirst, 0, kThird});
+    s.mem.Write(kBlockTargets, kBlocks);
+    s.mem.Write(kBlockViews, kView);
+    s.Call("nvnTextureViewSetDefaults", kView);
+    s.Call("nvnTextureViewSetFormat", kView, static_cast<u32>(Format::RGBA16UI));
+
+    constexpr u64 kBlack = 0x2400'0540ULL;
+    constexpr u64 kGreen = 0x2400'0550ULL;
+    constexpr u64 kBlock = 0x2400'0560ULL;
+    s.mem.Write(kBlack, std::array<f32, 4>{0.0f, 0.0f, 0.0f, 1.0f});
+    s.mem.Write(kGreen, std::array<f32, 4>{0.0f, 1.0f, 0.0f, 1.0f});
+    s.mem.Write(kBlock, std::array<u32, 4>{0x1111, 0x2222, 0x3333, 0x4444});
+    constexpr u64 kRegion = 0x2400'0400ULL;
+    constexpr u64 kBlockRegion = 0x2400'0420ULL;
+    s.mem.Write(kRegion, CopyRegion{0, 0, 0, 4, 4, 1});
+    s.mem.Write(kBlockRegion, CopyRegion{0, 0, 0, 8, 8, 1});
+
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 3, kTargets, 0, 0, 0);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kBlack, 0xF);
+    s.Call("nvnCommandBufferClearColor", kCmd, 1, kBlack, 0xF);
+    s.Call("nvnCommandBufferClearColor", kCmd, 2, kGreen, 0xF);
+    // Clear on first use: a timestamp report after the clear turns the later ones off.
+    constexpr u64 kNotEqual = 1;
+    constexpr u64 kTimestampTop = 0x10;
+    s.mem.Write(GuestSession::kPoolStorage + 0x700, std::array<u64, 4>{1, 0, 0, 0});
+    s.Call("nvnCommandBufferSetRenderEnableConditional", kCmd, kNotEqual, pool_gpu + 0x700);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kGreen, 0xF);
+    s.Call("nvnCommandBufferReportCounter", kCmd, kTimestampTop, pool_gpu + 0x700);
+    s.Call("nvnCommandBufferSetRenderEnableConditional", kCmd, kNotEqual, pool_gpu + 0x700);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kBlack, 0xF);
+    s.Call("nvnCommandBufferSetRenderEnable", kCmd, 1);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kBlockTargets, kBlockViews, 0, 0);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kBlock, 0xF);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kFirst, 0, kRegion, pool_gpu + 0x400);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kThird, 0, kRegion, pool_gpu + 0x500);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kBlocks, 0, kBlockRegion,
+           pool_gpu + 0x600);
+    s.Submit(s.EndCommands(kCmd));
+
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x400, 0x300);
+    const auto word = [&s](u64 offset) {
+        u32 value = 0;
+        REQUIRE(s.mem.Read(GuestSession::kPoolStorage + offset, value));
+        return value;
+    };
+    REQUIRE(word(0x400) == 0xFF00FF00U);
+    REQUIRE(word(0x500) == 0xFF00FF00U);
+    for (u32 i = 0; i < 4; ++i) {
+        REQUIRE(word(0x600 + i * 8) == 0x22221111U);
+        REQUIRE(word(0x604 + i * 8) == 0x44443333U);
+    }
+    REQUIRE(s.runtime.Stats().unsupported_calls == 0);
+}
+
+TEST_CASE("Direct NVN gives a texture made again at the same place its old contents",
+          "[direct_nvn][targets]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN texture reuse test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    u64 pool_gpu = s.InitPool();
+    constexpr u64 kTexture = 0x2100'0E00ULL;
+    constexpr u64 kBuilder = 0x2100'0D00ULL;
+    constexpr u64 kTargets = 0x2400'0480ULL;
+    constexpr u64 kGreen = 0x2400'0550ULL;
+    constexpr u64 kRegion = 0x2400'0400ULL;
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    s.mem.Write(kTargets, kTexture);
+    s.mem.Write(kGreen, std::array<f32, 4>{0.0f, 1.0f, 0.0f, 1.0f});
+    s.mem.Write(kRegion, CopyRegion{0, 0, 0, 4, 4, 1});
+
+    const auto init = [&s] {
+        s.Call("nvnTextureBuilderSetDefaults", kBuilder);
+        s.Call("nvnTextureBuilderSetDevice", kBuilder, GuestSession::kDevice);
+        s.Call("nvnTextureBuilderSetFormat", kBuilder, static_cast<u32>(Format::RGBA8));
+        s.Call("nvnTextureBuilderSetSize2D", kBuilder, 4, 4);
+        s.Call("nvnTextureBuilderSetStorage", kBuilder, GuestSession::kPool, 0x800);
+        REQUIRE(s.Call("nvnTextureInitialize", kTexture, kBuilder) == NVN_TRUE);
+    };
+    const auto read_texel = [&s, &pool_gpu] {
+        s.BeginCommands(kCmd);
+        s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kTexture, 0, kRegion,
+               pool_gpu + 0x400);
+        s.Submit(s.EndCommands(kCmd));
+        s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x400, 0x40);
+        u32 value = 0;
+        REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x400, value));
+        return value;
+    };
+
+    init();
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kTargets, 0, 0, 0);
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kGreen, 0xF);
+    s.Submit(s.EndCommands(kCmd));
+    s.Call("nvnTextureFinalize", kTexture);
+    init();
+    REQUIRE(read_texel() == 0xFF00FF00U);
+
+    // A new pool that gets the old pool's id brings its own contents.
+    s.Call("nvnTextureFinalize", kTexture);
+    s.Call("nvnMemoryPoolFinalize", GuestSession::kPool);
+    pool_gpu = s.InitPool();
+    init();
+    REQUIRE(read_texel() != 0xFF00FF00U);
+}
+
+TEST_CASE("Direct NVN skips draws of an untranslatable GLSLC program", "[direct_nvn][program]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN failed translation test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+
+    const bool was_switch2 = Settings::CurrentProgramIsSwitch2();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(was_switch2);
+    };
+    Settings::SetCurrentProgramIsSwitch2(false);
+
+    // Only the UCodeData prefix and SPH fit before the pool ends, so there is no code to translate.
+    constexpr u64 kDataOff = GuestSession::kPoolSize - 0x80;
+    s.mem.Write(GuestSession::kPoolStorage + kDataOff, kNvnGlslcDataMagic);
+    s.mem.Write(GuestSession::kPoolStorage + kDataOff + 0x30, u32{1U | (1U << 10)});
+    constexpr u64 kBadControl = 0x2302'0000ULL;
+    s.mem.Write(kBadControl, kNvnGlslcControlMagic);
+    constexpr u64 kBadStage = 0x2302'0100ULL;
+    s.mem.Write(kBadStage, ShaderDataGuest{pool_gpu + kDataOff, kBadControl});
+
+    constexpr u64 kBadProgram = 0x2100'1500ULL;
+    REQUIRE(s.Call("nvnProgramInitialize", kBadProgram, GuestSession::kDevice) == NVN_TRUE);
+    REQUIRE(s.Call("nvnProgramSetShaders", kBadProgram, 1, kBadStage) == NVN_TRUE);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 1);
+
+    // Control: the same state with a valid program does draw. Its stages use the Ext stride.
+    constexpr u64 kVsSpv = 0x2300'0000ULL;
+    constexpr u64 kFsSpv = 0x2301'0000ULL;
+    s.mem.WriteBytes(kVsSpv, DirectNvnProofShaders::kProofVertSpirv,
+                     sizeof(DirectNvnProofShaders::kProofVertSpirv));
+    s.mem.WriteBytes(kFsSpv, DirectNvnProofShaders::kProofFragSpirv,
+                     sizeof(DirectNvnProofShaders::kProofFragSpirv));
+    constexpr u64 kVsHdr = 0x2302'0200ULL;
+    constexpr u64 kFsHdr = 0x2302'0300ULL;
+    s.mem.Write(kVsHdr, DirectSpirvShaderHeader{
+                            kDirectSpirvMagic, static_cast<u32>(ShaderStage::Vertex),
+                            static_cast<u32>(sizeof(DirectNvnProofShaders::kProofVertSpirv)), 0,
+                            kVsSpv});
+    s.mem.Write(kFsHdr, DirectSpirvShaderHeader{
+                            kDirectSpirvMagic, static_cast<u32>(ShaderStage::Fragment),
+                            static_cast<u32>(sizeof(DirectNvnProofShaders::kProofFragSpirv)), 0,
+                            kFsSpv});
+    constexpr u64 kExtStages = 0x2302'0400ULL;
+    const std::array<u64, 6> ext_stages{0, kVsHdr, 0xDEAD'0000ULL, 0, kFsHdr, 0xDEAD'0000ULL};
+    s.mem.WriteBytes(kExtStages, ext_stages.data(), sizeof(ext_stages));
+    constexpr u64 kGoodProgram = 0x2100'1700ULL;
+    REQUIRE(s.Call("nvnProgramInitialize", kGoodProgram, GuestSession::kDevice) == NVN_TRUE);
+    REQUIRE(s.Call("nvnProgramSetShadersExt", kGoodProgram, 2, kExtStages) == NVN_TRUE);
+
+    constexpr u64 kAttribs = 0x2400'0000ULL;
+    const std::array<std::pair<Format, u32>, 3> attribs{
+        {{Format::RGB32F, 0}, {Format::RGBA32F, 12}, {Format::RG32F, 28}}};
+    for (u32 i = 0; i < attribs.size(); ++i) {
+        const u64 attrib = kAttribs + i * sizeof(VertexAttribStatePod);
+        s.Call("nvnVertexAttribStateSetDefaults", attrib);
+        s.Call("nvnVertexAttribStateSetStreamIndex", attrib, 0);
+        s.Call("nvnVertexAttribStateSetFormat", attrib, static_cast<u32>(attribs[i].first),
+               attribs[i].second);
+    }
+    constexpr u64 kStream = 0x2400'0100ULL;
+    s.Call("nvnVertexStreamStateSetDefaults", kStream);
+    s.Call("nvnVertexStreamStateSetStride", kStream, sizeof(Vertex));
+
+    constexpr u64 kTarget = 0x2100'0E00ULL;
+    constexpr u64 kTargets = 0x2400'0480ULL;
+    s.InitTexture2D(kTarget, Format::RGBA8, 64, 64);
+    s.mem.Write(kTargets, kTarget);
+
+    constexpr u64 kCmd = 0x2100'1600ULL;
+    constexpr u32 kTriangles = static_cast<u32>(DrawPrimitive::Triangles);
+    s.BeginCommands(kCmd);
+    s.Call("nvnCommandBufferSetRenderTargets", kCmd, 1, kTargets, 0, 0, 0);
+    s.Call("nvnCommandBufferSetViewport", kCmd, 0, 0, 64, 64);
+    s.Call("nvnCommandBufferSetScissor", kCmd, 0, 0, 64, 64);
+    s.Call("nvnCommandBufferBindVertexAttribState", kCmd, attribs.size(), kAttribs);
+    s.Call("nvnCommandBufferBindVertexStreamState", kCmd, 1, kStream);
+    s.Call("nvnCommandBufferBindVertexBuffer", kCmd, 0, pool_gpu, 3 * sizeof(Vertex));
+    // Target 0 keeps its clear color; target 1 blends to black, which must not reach target 0.
+    constexpr u64 kBlend = 0x2400'0300ULL;
+    constexpr u64 kColor = 0x2400'0340ULL;
+    constexpr u64 kCenter = 0x2400'0400ULL;
+    const std::array<Vertex, 3> vertices{{{-1.0f, -1.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f},
+                                          {3.0f, -1.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f},
+                                          {-1.0f, 3.0f, 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f}}};
+    s.mem.WriteBytes(GuestSession::kPoolStorage, vertices.data(), sizeof(vertices));
+    s.Call("nvnMemoryPoolFlushMappedRange", GuestSession::kPool, 0, sizeof(vertices));
+    s.mem.Write(kCenter, CopyRegion{32, 32, 0, 1, 1, 1});
+    s.Call("nvnColorStateSetDefaults", kColor);
+    s.Call("nvnColorStateSetBlendEnable", kColor, 0, NVN_TRUE);
+    s.Call("nvnCommandBufferBindColorState", kCmd, kColor);
+    constexpr u64 kWhite = 0x2400'0360ULL;
+    s.mem.Write(kWhite, std::array<f32, 4>{1.0f, 1.0f, 1.0f, 1.0f});
+    s.Call("nvnCommandBufferClearColor", kCmd, 0, kWhite, 0xF);
+    s.Call("nvnBlendStateSetDefaults", kBlend);
+    s.Call("nvnBlendStateSetBlendFunc", kBlend, static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::One), static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::One));
+    s.Call("nvnCommandBufferBindBlendState", kCmd, kBlend);
+    s.Call("nvnBlendStateSetBlendTarget", kBlend, 1);
+    s.Call("nvnBlendStateSetBlendFunc", kBlend, static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::Zero), static_cast<u32>(BlendFunc::Zero),
+           static_cast<u32>(BlendFunc::Zero));
+    s.Call("nvnCommandBufferBindBlendState", kCmd, kBlend);
+    s.Call("nvnCommandBufferBindProgram", kCmd, kBadProgram,
+           static_cast<u32>(ShaderStageBits::AllGraphics));
+    s.Call("nvnCommandBufferDrawArrays", kCmd, kTriangles, 0, 3);
+    s.Call("nvnCommandBufferBindProgram", kCmd, kGoodProgram,
+           static_cast<u32>(ShaderStageBits::AllGraphics));
+    s.Call("nvnCommandBufferDrawArrays", kCmd, kTriangles, 0, 3);
+    s.Call("nvnCommandBufferCopyTextureToBuffer", kCmd, kTarget, 0, kCenter, pool_gpu + 0x400);
+    s.Submit(s.EndCommands(kCmd));
+    REQUIRE(s.runtime.Stats().direct_draws == 1);
+    s.Call("nvnMemoryPoolInvalidateMappedRange", GuestSession::kPool, 0x400, 4);
+    u32 center = 0;
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x400, center));
+    REQUIRE(center == 0xFFFFFFFFU);
+
+    // Switch 2 keeps the stages and translates again at the first draw.
+    Settings::SetCurrentProgramIsSwitch2(true);
+    REQUIRE(s.Call("nvnProgramSetShaders", kBadProgram, 1, kBadStage) == NVN_TRUE);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 2);
+    constexpr u64 kRetryCmd = 0x2100'1800ULL;
+    s.BeginCommands(kRetryCmd);
+    s.Call("nvnCommandBufferBindProgram", kRetryCmd, kBadProgram,
+           static_cast<u32>(ShaderStageBits::AllGraphics));
+    s.Call("nvnCommandBufferDrawArrays", kRetryCmd, kTriangles, 0, 3);
+    s.Submit(s.EndCommands(kRetryCmd));
+    REQUIRE(s.runtime.Stats().unsupported_calls == 3);
+    REQUIRE(s.runtime.Stats().direct_draws == 1);
+}
+
+TEST_CASE("Direct NVN ProgramBuilder, events, sampler getters and command list lifetime",
+          "[direct_nvn][abi]") {
+    HeadlessVulkanFixture vk;
+    if (!vk.available) {
+        WARN("Skipping Direct NVN object/command list test: no headless Vulkan device available");
+        return;
+    }
+    GuestSession s{vk};
+    const u64 pool_gpu = s.InitPool();
+
+    constexpr u64 kEventBuilder = 0x2100'0700ULL;
+    constexpr u64 kEvent = 0x2100'0800ULL;
+    s.Call("nvnEventBuilderSetDefaults", kEventBuilder);
+    s.Call("nvnEventBuilderSetStorage", kEventBuilder, GuestSession::kPool, 0x800);
+    REQUIRE(s.Call("nvnEventInitialize", kEvent, kEventBuilder) == NVN_TRUE);
+    s.Call("nvnEventSignal", kEvent, 0, 0x1234);
+    u32 stored = 0;
+    REQUIRE(s.mem.Read(GuestSession::kPoolStorage + 0x800, stored));
+    REQUIRE(stored == 0x1234);
+    REQUIRE(s.Call("nvnEventGetValue", kEvent) == 0x1234);
+    s.Call("nvnEventFinalize", kEvent);
+    REQUIRE(s.Call("nvnEventGetValue", kEvent) == 0);
+
+    constexpr u64 kSamplerBuilder = 0x2100'1100ULL;
+    constexpr u64 kSampler = 0x2100'1200ULL;
+    s.Call("nvnSamplerBuilderSetDefaults", kSamplerBuilder);
+    s.Call("nvnSamplerBuilderSetDevice", kSamplerBuilder, GuestSession::kDevice);
+    s.Call("nvnSamplerBuilderSetMinMagFilter", kSamplerBuilder,
+           static_cast<u32>(MinFilter::Linear), static_cast<u32>(MagFilter::Nearest));
+    s.Call("nvnSamplerBuilderSetWrapMode", kSamplerBuilder, static_cast<u32>(WrapMode::Repeat),
+           static_cast<u32>(WrapMode::ClampToEdge), static_cast<u32>(WrapMode::Repeat));
+    REQUIRE(s.Call("nvnSamplerInitialize", kSampler, kSamplerBuilder) == NVN_TRUE);
+    constexpr u64 kOut = 0x2200'0000ULL;
+    std::array<u32, 3> got{};
+    s.Call("nvnSamplerGetMinMagFilter", kSampler, kOut, kOut + 4);
+    REQUIRE(s.mem.ReadBytes(kOut, got.data(), 8));
+    REQUIRE(got[0] == static_cast<u32>(MinFilter::Linear));
+    REQUIRE(got[1] == static_cast<u32>(MagFilter::Nearest));
+    s.Call("nvnSamplerGetWrapMode", kSampler, kOut, kOut + 4, kOut + 8);
+    REQUIRE(s.mem.ReadBytes(kOut, got.data(), 12));
+    REQUIRE(got[0] == static_cast<u32>(WrapMode::Repeat));
+    REQUIRE(got[1] == static_cast<u32>(WrapMode::ClampToEdge));
+    REQUIRE(got[2] == static_cast<u32>(WrapMode::Repeat));
+
+    constexpr u64 kCsSpv = 0x2300'0000ULL;
+    constexpr u64 kCsHdr = 0x2302'0000ULL;
+    constexpr u64 kStages = 0x2302'0100ULL;
+    constexpr u64 kProgramBuilder = 0x2100'1400ULL;
+    constexpr u64 kProgram = 0x2100'1500ULL;
+    s.mem.WriteBytes(kCsSpv, DirectNvnProofShaders::kProofCompSpirv,
+                     sizeof(DirectNvnProofShaders::kProofCompSpirv));
+    s.mem.Write(kCsHdr, DirectSpirvShaderHeader{
+                            kDirectSpirvMagic, static_cast<u32>(ShaderStage::Compute),
+                            static_cast<u32>(sizeof(DirectNvnProofShaders::kProofCompSpirv)), 0,
+                            kCsSpv});
+    s.mem.Write(kStages, ShaderDataGuest{0, kCsHdr});
+    s.Call("nvnProgramBuilderSetDefaults", kProgramBuilder);
+    s.Call("nvnProgramBuilderSetDevice", kProgramBuilder, GuestSession::kDevice);
+    s.Call("nvnProgramBuilderSetShaders", kProgramBuilder, 1, kStages);
+    REQUIRE(s.Call("nvnProgramInitializeFromBuilder", kProgram, kProgramBuilder) == NVN_TRUE);
+
+    constexpr u64 kInner = 0x2100'1600ULL;
+    constexpr u64 kOuter = 0x2100'1700ULL;
+    s.BeginCommands(kInner);
+    s.Call("nvnCommandBufferBindProgram", kInner, kProgram,
+           static_cast<u32>(ShaderStageBits::Compute));
+    s.Call("nvnCommandBufferBindStorageBuffer", kInner,
+           static_cast<u32>(ShaderStage::Compute), 0, pool_gpu, 256);
+    s.Call("nvnCommandBufferDispatchCompute", kInner, 4, 1, 1);
+    const u64 inner = s.EndCommands(kInner);
+    constexpr u64 kCalled = 0x2400'0700ULL;
+    s.mem.Write(kCalled, inner);
+    s.BeginCommands(kOuter);
+    s.Call("nvnCommandBufferCallCommands", kOuter, 1, kCalled);
+    const u64 outer = s.EndCommands(kOuter);
+    s.Submit(outer);
+    REQUIRE(s.runtime.Stats().direct_dispatches == 1);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 0);
+
+    s.Call("nvnDeviceFinalizeCommandHandle", GuestSession::kDevice, inner);
+    s.Submit(outer);
+    REQUIRE(s.runtime.Stats().direct_dispatches == 1);
+    REQUIRE(s.runtime.Stats().unsupported_calls == 1);
+}
 
 TEST_CASE("Direct NVN guest ABI, narrow bool masking, and memory pool isolation",
           "[direct_nvn][abi]") {
@@ -1187,6 +1932,14 @@ TEST_CASE("Direct NVN packed NVNtextureHandle pools, timed SyncWait, and Maxwell
     REQUIRE(cb_view != VK_NULL_HANDLE);
     REQUIRE(cb_width == 32);
     REQUIRE(cb_height == 16);
+
+    // A finalized texture stays usable for the commands recorded before, then goes away.
+    guest.CallArm64(resolve("nvnTextureFinalize"), t_obj);
+    for (const bool usable : {true, true, false}) {
+        callback_fired = false;
+        guest.CallArm64(fn_q_present, q_obj, w_obj, 0);
+        REQUIRE(callback_fired == usable);
+    }
     runtime.SetQueueSubmitMutex(nullptr);
 
     // 6. Verify ParseNvnShaderControl recognizes raw 0x50-byte Maxwell SPH + synthetic headers

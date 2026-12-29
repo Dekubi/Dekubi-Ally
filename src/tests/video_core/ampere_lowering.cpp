@@ -53,6 +53,16 @@ TEST_CASE("Ampere BRA.CONV always branches and BRA.DIV never does", "[video_core
     REQUIRE(CountMaxwell(dropped, 0xe24, 52) == 0);
 }
 
+TEST_CASE("Ampere FSEL takes its second source from a uniform register", "[video_core][ampere]") {
+    // FSEL R43, RZ, UR7, !P4 (Switch 2 Ocarina of Time)
+    const auto lowered =
+        LowerToMaxwell(std::array{Instruction{{0xff2b7c08, 0x00000007, 0x0e000000, 0x000fe400}}, EXIT});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    REQUIRE(lowered.instructions[0] == (0x5ca0000000070000ULL | 43 | (u64{255} << 8) |
+                                        (u64{216 + 7} << 20) | (u64{4} << 39) | (u64{1} << 42)));
+}
+
 TEST_CASE("Ampere TLD.SCR.LZ takes its handle from a uniform register", "[video_core][ampere]") {
     // TLD.SCR.LZ R5, R8, R4, R5, UR4, 0x0, 2D, 0x7 -> Maxwell TLD.B.
     const std::array<Instruction, 2> code{{

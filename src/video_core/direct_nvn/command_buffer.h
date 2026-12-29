@@ -19,7 +19,9 @@ constexpr u32 kMaxVertexStreams = 16;
 struct CmdSetRenderTargets {
     u32 num_colors = 0;
     std::array<u32, kMaxColorAttachments> color_texture_ids{};
+    std::array<TextureViewPod, kMaxColorAttachments> color_views{};
     u32 depth_texture_id = 0; // 0 = none
+    TextureViewPod depth_view{};
 };
 
 struct CmdSetViewport {
@@ -145,6 +147,14 @@ struct CmdDrawArrays {
     DrawPrimitive mode = DrawPrimitive::Triangles;
     s32 first = 0;
     s32 count = 0;
+    s32 base_instance = 0;
+    s32 instance_count = 1;
+};
+
+struct CmdDrawMeshTasks {
+    u32 first = 0;
+    u32 count = 0;
+    NvnBufferAddress indirect = 0; // when set, the count comes from this address
 };
 
 struct CmdDrawElements {
@@ -153,12 +163,16 @@ struct CmdDrawElements {
     s32 count = 0;
     NvnBufferAddress index_buffer = 0;
     s32 base_vertex = 0;
+    s32 base_instance = 0;
+    s32 instance_count = 1;
+    NvnBufferAddress indirect = 0; // when set, the counts come from this address
 };
 
 struct CmdCopyBufferToTexture {
     NvnBufferAddress src_address = 0;
     u32 dst_texture_id = 0;
     CopyRegion region{};
+    TextureViewPod dst_view{};
 };
 
 struct CmdCopyBufferToBuffer {
@@ -172,6 +186,8 @@ struct CmdCopyTextureToTexture {
     u32 dst_texture_id = 0;
     u32 src_mip = 0;
     u32 dst_mip = 0;
+    u32 src_layer = 0;
+    u32 dst_layer = 0;
     CopyRegion src_region{};
     CopyRegion dst_region{};
     u32 flags = 0;
@@ -185,6 +201,80 @@ struct CmdDispatchCompute {
     u32 groups_x = 1;
     u32 groups_y = 1;
     u32 groups_z = 1;
+    NvnBufferAddress indirect = 0; // when set, the group counts come from this address
+};
+
+/// A control section counts push constants in 32-bit words with one byte.
+constexpr u32 kMaxPushConstantBytes = 255 * 4;
+
+struct CmdPushComputeConstants {
+    u32 offset = 0;
+    std::vector<u8> data;
+};
+
+struct CmdCallCommands {
+    std::vector<NvnCommandHandle> handles;
+};
+
+struct CmdBindImage {
+    ShaderStage stage = ShaderStage::Compute;
+    u32 index = 0;
+    NvnTextureHandle handle = 0;
+};
+
+struct CmdClearBuffer {
+    NvnBufferAddress address = 0;
+    u64 size = 0;
+    u32 value = 0;
+};
+
+struct CmdClearTexture {
+    u32 texture_id = 0;
+    TextureViewPod view{};
+    std::array<f32, 4> color{};
+};
+
+struct CmdCopyTextureToBuffer {
+    u32 src_texture_id = 0;
+    TextureViewPod src_view{};
+    CopyRegion region{};
+    NvnBufferAddress dst_address = 0;
+};
+
+/// Counter reports, value reports and event signals: a small write the guest CPU polls.
+struct CmdWriteMemory {
+    NvnBufferAddress address = 0; // GPU address, or 0 to use guest_vaddr
+    u64 guest_vaddr = 0;
+    u32 value = 0;
+    bool is_counter = false; // {u64 value, u64 timestamp}
+    bool is_timestamp = false; // the counter value stays 0, only the time counts
+};
+
+struct CmdSetBlendColor {
+    std::array<f32, 4> color{};
+};
+
+struct CmdSetDepthRange {
+    f32 near_z = 0.0f;
+    f32 far_z = 1.0f;
+};
+
+struct CmdSetRenderEnable {
+    bool enable = true;
+};
+
+/// Draws and clears only run if the u64 at the address equals (or differs from) the one 16 bytes on.
+struct CmdSetRenderEnableConditional {
+    NvnBufferAddress address = 0;
+    bool if_equal = false;
+};
+
+struct CmdSetRasterizerDiscard {
+    bool enable = false;
+};
+
+struct CmdSetPrimitiveRestart {
+    bool enable = false;
 };
 
 using CommandToken = std::variant<
@@ -212,12 +302,26 @@ using CommandToken = std::variant<
     CmdBindPolygonState,
     CmdUpdateUniformBuffer,
     CmdDrawArrays,
+    CmdDrawMeshTasks,
     CmdDrawElements,
     CmdCopyBufferToTexture,
     CmdCopyBufferToBuffer,
     CmdCopyTextureToTexture,
     CmdBarrier,
-    CmdDispatchCompute>;
+    CmdDispatchCompute,
+    CmdPushComputeConstants,
+    CmdCallCommands,
+    CmdBindImage,
+    CmdClearBuffer,
+    CmdClearTexture,
+    CmdCopyTextureToBuffer,
+    CmdWriteMemory,
+    CmdSetBlendColor,
+    CmdSetDepthRange,
+    CmdSetRenderEnable,
+    CmdSetRenderEnableConditional,
+    CmdSetRasterizerDiscard,
+    CmdSetPrimitiveRestart>;
 
 struct RecordedCommandList {
     std::vector<CommandToken> tokens;

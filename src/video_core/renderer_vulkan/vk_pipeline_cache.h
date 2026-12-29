@@ -146,6 +146,11 @@ struct ComputePipelineCacheEntry {
 /// Non-native draws keep the legacy heuristic in every mode.
 [[nodiscard]] int AsyncDiscardMode();
 
+/// What the device lets the shader recompiler use. Cooperative matrices are tested separately.
+[[nodiscard]] Shader::Profile MakeShaderProfile(const Device& device);
+[[nodiscard]] Shader::HostTranslateInfo MakeHostTranslateInfo(const Device& device,
+                                                              const Shader::Profile& profile);
+
 class PipelineCache : public VideoCommon::ShaderCache {
 public:
     explicit PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, const Device& device,
